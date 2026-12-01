@@ -1,0 +1,54 @@
+# Virtual environments
+*-venv/
+venv/
+.venv/
+env/
+
+# Third-party clones (reinstall from setup.md or runpod/setup.sh)
+SadTalker/
+LivePortrait/
+MuseTalk/
+EchoMimic/
+
+# Model weights and checkpoints
+models/
+**/checkpoints/
+**/pretrained_weights/
+**/pretrained/
+*.safetensors
+*.pth
+*.pth.tar
+*.ckpt
+*.bin
+*.onnx
+*.torchscript
+*.pt
+!voices/*.pt
+
+# Job scratch and rendered videos
+work/
+output/
+
+# Caches and RunPod toolchains (uv, Python, ffmpeg). These live on the volume.
+__pycache__/
+*.py[cod]
+*$py.class
+.cache/
+.huggingface/
+.tools/
+runpod/env.local.sh
+
+# Logs
+*.log
+
+# Big media (keep the small Kokoro voice samples)
+*.mp4
+*.mov
+*.webm
+*.wav
+!voices/*.wav
+
+# OS junk
+.DS_Store
+Thumbs.db
+*.lnk
