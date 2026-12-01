@@ -52,3 +52,6 @@ runpod/env.local.sh
 .DS_Store
 Thumbs.db
 *.lnk
+
+# test_pod.sh results
+test-output/

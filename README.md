@@ -10,6 +10,26 @@ One render writes three files:
 
 The Windows scripts are still at the repo root and still run on the Windows PC. See [Windows PC](#windows-pc) below. RunPod setup and the Linux render command live in `runpod/`.
 
+## One-shot test on a throwaway pod
+
+From the Mac, with `curl`, `jq` and `ssh` installed and a RunPod API key (runpod.io → Settings → API Keys):
+
+```bash
+export RUNPOD_API_KEY=...
+./runpod/test_pod.sh --dry-run   # show what it would create
+./runpod/test_pod.sh             # create, set up, render, download, terminate
+```
+
+It rents the cheapest available 16–24 GB card on Community Cloud (RTX A5000, then 3090, A4500, A4000), clones the current branch, runs `setup.sh --skip-echomimic`, renders `transcripts/sample.txt`, and puts the video plus all logs in `test-output/<timestamp>/`. No network volume is used, so nothing is left behind.
+
+The pod is always torn down:
+
+- A trap terminates it when the script ends for any reason (success, failure, Ctrl-C, closed terminal) and checks the API until it is gone. If it cannot confirm that, it prints a loud warning.
+- The pod also runs its own watchdog that deletes it after `--max-minutes` (default 150), even if the Mac sleeps or the script is killed outright.
+- `./runpod/test_pod.sh --cleanup` terminates every pod named `avatar-test-*`.
+
+`--keep` leaves a successful pod up for poking around (the watchdog still deletes it). `--cloud SECURE`, `--gpu "NVIDIA GeForce RTX 4090"`, and `-- --motion still` (flags for `make_video.sh`) work too. See `--help`.
+
 ## Rent the pod
 
 1. In the RunPod console, open **Storage** and create a **network volume**. Pick a data center that has an **RTX A5000** or an **RTX 4090**. **100 GB**, standard tier, is enough (models, virtualenvs, and a few renders). Network volumes exist only on **Secure Cloud**.
