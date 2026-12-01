@@ -1,0 +1,83 @@
+﻿<#
+  make_video.ps1 - headless transcript -> talking-head mp4 (all local, GPU)
+  Pipeline:
+    1. Kokoro TTS  -> speech.wav
+    2. Motion natural (default): SadTalker (crop, head pose ON) makes a 256px moving-head driving clip,
+                                 then LivePortrait re-animates the full-res persona photo with that motion.
+       Motion still:             SadTalker full-frame, head locked, optional GFPGAN (original v1 behaviour).
+    3. ffmpeg -> H.264/AAC mp4
+  Usage:
+    .\make_video.ps1 -Transcript C:\path\script.txt [-Output C:\path\out.mp4] [-Face persona\face.png]
+                     [-Voice persona_c] [-Speed 1.0] [-Motion natural|still] [-PoseStyle 0-45]
+                     [-ExpressionScale 1.0] [-NoEnhance] [-Size 256|512] [-KeepTemp]
+  -Voice accepts a Kokoro id (am_michael), a saved blend in voices\ (persona_a/b/c), a blend spec
+         ("am_michael:0.6,am_fenrir:0.4"), or a .pt path.
+  Exit code 0 on success; last line printed is "OUTPUT=<path>".
+#>
+param(
+  [Parameter(Mandatory=$true)][string]$Transcript,
+  [string]$Output,
+  [string]$Face,
+  [string]$Voice = "persona_c",
+  [double]$Speed = 1.0,
+  [ValidateSet("natural","still")][string]$Motion = "natural",
+  [ValidateRange(0,45)][int]$PoseStyle = 0,
+  [double]$ExpressionScale = 1.0,
+  [switch]$NoEnhance,
+  [ValidateSet(256,512)][int]$Size = 256,
+  [switch]$KeepTemp
+)
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $Face) { $Face = "$Root\persona\face.png" }
+$env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'
+$env:PYTHONWARNINGS = 'ignore'
+$env:PYTHONIOENCODING = 'utf-8'
+$ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+if (-not $ffmpeg) { $ffmpeg = (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe" | Select -First 1).FullName }
+if (-not $ffmpeg) { throw "ffmpeg not found" }
+$env:Path = (Split-Path $ffmpeg) + ";" + $env:Path
+$Transcript = (Resolve-Path $Transcript).Path
+$Face = (Resolve-Path $Face).Path
+if (-not $Output) { $Output = Join-Path "$Root\output" ([IO.Path]::GetFileNameWithoutExtension($Transcript) + ".mp4") }
+$Output = [IO.Path]::GetFullPath($Output)
+New-Item -ItemType Directory -Force (Split-Path $Output) | Out-Null
+$job = Join-Path "$Root\work" ((Get-Date -Format 'yyyyMMdd_HHmmss') + "_" + [guid]::NewGuid().ToString('N').Substring(0,6))
+New-Item -ItemType Directory -Force $job | Out-Null
+$sw = [Diagnostics.Stopwatch]::StartNew()
+function Run($exe, $argList) {
+  & $exe @argList 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '%\||━' } | Out-File -Append -Encoding utf8 "$job\log.txt"
+  if ($LASTEXITCODE -ne 0) { throw "$exe failed (exit $LASTEXITCODE). See $job\log.txt" }
+}
+$ErrorActionPreference = 'Continue'
+try {
+  Write-Host "[1/3] TTS (Kokoro, voice $Voice)..."
+  $wav = "$job\speech.wav"
+  Run "$Root\tts-venv\Scripts\python.exe" @("$Root\tts.py", $Transcript, $wav, "--voice", $Voice, "--speed", "$Speed")
+  if ($Motion -eq "still") {
+    Write-Host "[2/3] Talking head (SadTalker, still)..."
+    $st = @("inference.py","--driven_audio",$wav,"--source_image",$Face,"--result_dir","$job\st","--still","--preprocess","full","--size","$Size","--expression_scale","$ExpressionScale")
+    if (-not $NoEnhance) { $st += @("--enhancer","gfpgan") }
+    Push-Location "$Root\SadTalker"; try { Run "$Root\sadtalker-venv\Scripts\python.exe" $st } finally { Pop-Location }
+    $vid = Get-ChildItem "$job\st" -Filter *.mp4 -File | Sort-Object LastWriteTime | Select -Last 1
+  } else {
+    Write-Host "[2/3] Talking head (SadTalker motion, pose $PoseStyle -> LivePortrait)..."
+    $st = @("inference.py","--driven_audio",$wav,"--source_image",$Face,"--result_dir","$job\st","--preprocess","crop","--size","$Size","--pose_style","$PoseStyle","--expression_scale","$ExpressionScale")
+    Push-Location "$Root\SadTalker"; try { Run "$Root\sadtalker-venv\Scripts\python.exe" $st } finally { Pop-Location }
+    $drv = Get-ChildItem "$job\st" -Filter *.mp4 -File | Sort-Object LastWriteTime | Select -Last 1
+    if (-not $drv) { throw "SadTalker produced no driving video. See $job\log.txt" }
+    Push-Location "$Root\LivePortrait"
+    try { Run "$Root\lp-venv\Scripts\python.exe" @("inference.py","-s",$Face,"-d",$drv.FullName,"-o","$job\lp") } finally { Pop-Location }
+    $vid = Get-ChildItem "$job\lp" -Filter *.mp4 -File | Where-Object { $_.Name -notmatch '_concat' } | Select -First 1
+  }
+  if (-not $vid) { throw "No video produced. See $job\log.txt" }
+  Write-Host "[3/3] Encoding H.264/AAC..."
+  Run $ffmpeg @("-y","-loglevel","error","-i",$vid.FullName,"-i",$wav,"-map","0:v:0","-map","1:a:0","-c:v","libx264","-preset","medium","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart",$Output)
+  Write-Host ("Done in {0:N0}s" -f $sw.Elapsed.TotalSeconds)
+  if (-not $KeepTemp) { Remove-Item -Recurse -Force $job }
+  Write-Output "OUTPUT=$Output"
+  exit 0
+} catch {
+  Write-Error $_; Write-Host "Job folder kept: $job"; exit 1
+}
+

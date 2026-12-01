@@ -1,0 +1,1 @@
+﻿Hey everyone, welcome back. So, this week I tried something a little different: I built a tiny AI studio right on my own desktop. No cloud, no subscriptions, just one graphics card doing all the heavy lifting. And honestly? The results surprised me. Let me show you how it works.
