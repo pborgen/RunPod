@@ -10,25 +10,32 @@ One render writes three files:
 
 The Windows scripts are still at the repo root and still run on the Windows PC. See [Windows PC](#windows-pc) below. RunPod setup and the Linux render command live in `runpod/`.
 
-## One-shot test on a throwaway pod
+## Render on a throwaway pod, results to S3
 
-From the Mac, with `curl`, `jq` and `ssh` installed and a RunPod API key (runpod.io → Settings → API Keys):
+From the Mac, with `curl`, `jq` and the `aws` CLI installed. The RunPod API key comes from `$RUNPOD_API_KEY` or, if that is unset, from `runpodctl`'s `~/.runpod/config.toml`. AWS credentials are whatever the `aws` CLI already uses.
 
 ```bash
-export RUNPOD_API_KEY=...
-./runpod/test_pod.sh --dry-run   # show what it would create
-./runpod/test_pod.sh             # create, set up, render, download, terminate
+./runpod/pod_render.sh --s3 s3://avatar-renders-299427288298 --dry-run   # GPU plan and pod request
+./runpod/pod_render.sh --s3 s3://avatar-renders-299427288298             # rent, set up, render, upload, terminate
+./runpod/pod_render.sh --s3 s3://avatar-renders-299427288298 --transcript my.txt -- --voice persona_c
 ```
 
-It rents the cheapest available 16–24 GB card on Community Cloud (RTX A5000, then 3090, A4500, A4000), clones the current branch, runs `setup.sh --skip-echomimic`, renders `transcripts/sample.txt`, and puts the video plus all logs in `test-output/<timestamp>/`. No network volume is used, so nothing is left behind.
+One process does everything:
+
+1. Reads RunPod's live GPU catalog and tries the cheapest card with stock from an allowlist of 16 GB+ Ampere/Ada GPUs (Community or Secure Cloud, at most `--max-price`, default $0.60/hr). `--gpu NAME` (repeatable) and `--cloud` override this.
+2. Creates the pod, clones `main` onto it, runs `setup.sh --skip-echomimic`, and renders the transcript (default `transcripts/sample.txt`). It talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
+3. Uploads the video, the job's `work/` folder and every log to `s3://…/runs/<timestamp>/`, prints the listing and a 7-day link to the video. `--download` also copies the video to `test-output/<timestamp>/`.
+4. Terminates the pod and confirms with the API that it is gone.
+
+The pod never gets your AWS keys. The script mints a federation token that can only write under that run's S3 prefix and expires 30 minutes after the pod's own deadline.
 
 The pod is always torn down:
 
 - A trap terminates it when the script ends for any reason (success, failure, Ctrl-C, closed terminal) and checks the API until it is gone. If it cannot confirm that, it prints a loud warning.
 - The pod also runs its own watchdog that deletes it after `--max-minutes` (default 150), even if the Mac sleeps or the script is killed outright.
-- `./runpod/test_pod.sh --cleanup` terminates every pod named `avatar-test-*`.
+- `./runpod/pod_render.sh --cleanup` terminates every pod named `avatar-job-*` or `avatar-test-*`.
 
-`--keep` leaves a successful pod up for poking around (the watchdog still deletes it). `--cloud SECURE`, `--gpu "NVIDIA GeForce RTX 4090"`, and `-- --motion still` (flags for `make_video.sh`) work too. See `--help`.
+`--keep` leaves a successful pod up for poking around (the watchdog still deletes it). See `--help`. `runpod/test_pod.sh` is kept as an alias.
 
 ## Rent the pod
 
