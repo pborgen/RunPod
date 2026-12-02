@@ -1,0 +1,161 @@
+{
+  // Run/debug configs for Cursor (and VS Code). Pick one in Run and Debug, press F5.
+  // Configs marked "$ GPU" rent a real RunPod pod and cost money. Everything else is free/local.
+  // .env (AVATAR_S3_URI, RUNPOD_API_KEY) is loaded for every config; pod_render.py also reads it itself.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Pod render: smoke dry run (free)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/pod_render.py",
+      "args": ["--smoke", "--dry-run"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "1 pod_render", "order": 1 }
+    },
+    {
+      "name": "Pod render: full dry run (free)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/pod_render.py",
+      "args": ["--dry-run", "--transcript", "${input:transcript}"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "1 pod_render", "order": 2 }
+    },
+    {
+      "name": "Pod render: cleanup leftover pods",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/pod_render.py",
+      "args": ["--cleanup"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "1 pod_render", "order": 3 }
+    },
+    {
+      "name": "$ GPU: Pod render smoke test (rents a pod, ~cents)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/pod_render.py",
+      "args": ["--smoke"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "2 GPU (costs money)", "order": 1 }
+    },
+    {
+      "name": "$ GPU: Pod render full video (rents a pod, up to 150 min)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/pod_render.py",
+      "args": ["--transcript", "${input:transcript}", "--download"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "2 GPU (costs money)", "order": 2 }
+    },
+    {
+      "name": "Tests: all (fake RunPod + aws, no network)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "unittest",
+      "args": ["discover", "-s", "runpod/tests", "-v"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "presentation": { "group": "3 tests", "order": 1 }
+    },
+    {
+      "name": "Tests: current file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "unittest",
+      "args": ["discover", "-s", "runpod/tests", "-p", "${fileBasename}", "-v"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "presentation": { "group": "3 tests", "order": 2 }
+    },
+    {
+      "name": "make_video: dry run",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/make_video.py",
+      "args": ["${input:transcript}", "--dry-run"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "4 local tools", "order": 1 }
+    },
+    {
+      "name": "gen_faces: list sets",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/gen_faces.py",
+      "args": ["--list"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "4 local tools", "order": 2 }
+    },
+    {
+      "name": "gen_faces: dry run",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/gen_faces.py",
+      "args": ["--set", "${input:faceSet}", "--dry-run"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "4 local tools", "order": 3 }
+    },
+    {
+      "name": "download_weights: dry run",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/runpod/download_weights.py",
+      "args": ["--dry-run"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "4 local tools", "order": 4 }
+    },
+    {
+      "name": "Python: current file",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": { "group": "5 misc", "order": 1 }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "transcript",
+      "type": "promptString",
+      "description": "Transcript file (relative to the repo)",
+      "default": "transcripts/sample.txt"
+    },
+    {
+      "id": "faceSet",
+      "type": "pickString",
+      "description": "Face set",
+      "options": ["faces", "faces2", "priya", "all"],
+      "default": "faces"
+    }
+  ]
+}
