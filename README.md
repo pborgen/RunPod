@@ -14,12 +14,12 @@ The tooling is Python (standard library only, Python 3.8 or newer, so the Mac's 
 
 ## Render on a throwaway pod, results to S3
 
-From the Mac, with `python3` and the `aws` CLI installed. The RunPod API key comes from `$RUNPOD_API_KEY` or, if that is unset, from `runpodctl`'s `~/.runpod/config.toml`. AWS credentials are whatever the `aws` CLI already uses.
+From the Mac, with `python3` and the `aws` CLI installed. Once, run `cp .env.example .env`: the `.env` (git ignores it) sets `AVATAR_S3_URI=s3://avatar-renders-299427288298`, so `--s3` is optional. `--s3` and real environment variables override it. The RunPod API key comes from `$RUNPOD_API_KEY` (environment or `.env`) or, if that is unset, from `runpodctl`'s `~/.runpod/config.toml`. AWS credentials are whatever the `aws` CLI already uses.
 
 ```bash
-python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --dry-run   # GPU plan and pod request
-python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298             # rent, set up, render, upload, terminate
-python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --transcript my.txt -- --voice persona_c
+python3 runpod/pod_render.py --dry-run   # GPU plan and pod request
+python3 runpod/pod_render.py             # rent, set up, render, upload, terminate
+python3 runpod/pod_render.py --transcript my.txt -- --voice persona_c
 ```
 
 `./runpod/pod_render.sh` takes the same options.
@@ -29,8 +29,8 @@ python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --transcript 
 Before spending an hour or two on a real render, check the whole path with `--smoke`:
 
 ```bash
-python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --smoke --dry-run   # plan only
-python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --smoke             # the real thing
+python3 runpod/pod_render.py --smoke --dry-run   # plan only
+python3 runpod/pod_render.py --smoke             # the real thing
 ```
 
 It rents the cheapest allowed GPU with stock, clones the repo, runs `nvidia-smi` and a small CUDA matmul with the image's PyTorch, uploads `smoke.txt` and the logs to `s3://…/runs/<timestamp>-smoke/`, prints a 7-day link to `smoke.txt`, and terminates the pod. Setup and the render are skipped. The pod is named `avatar-test-*` (so `--cleanup` covers it), its watchdog fires after 15 minutes instead of 150, and its volume is 10 GB; `--max-minutes` and `--volume-gb` still override those. All the teardown guarantees below apply unchanged.

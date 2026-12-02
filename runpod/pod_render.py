@@ -3,9 +3,10 @@
 
 Run this from the Mac (needs python3 and the aws CLI with working creds):
 
-  python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298
+  cp .env.example .env    # once: sets AVATAR_S3_URI, so --s3 is optional
+  python3 runpod/pod_render.py
   python3 runpod/pod_render.py --s3 s3://bucket/prefix --transcript t.txt -- --voice persona_c
-  python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --smoke   # a few minutes, a few cents
+  python3 runpod/pod_render.py --smoke   # a few minutes, a few cents
 
 (./runpod/pod_render.sh is the same command.)
 
@@ -85,12 +86,13 @@ Rents a GPU pod, runs setup and one render, uploads the video, the job's
 work folder and all logs to S3, and always terminates the pod.
 
 Needs:
-  RunPod API key         $RUNPOD_API_KEY, or the apikey in ~/.runpod/config.toml
+  RunPod API key         $RUNPOD_API_KEY (environment or .env), or the apikey in ~/.runpod/config.toml
   AWS credentials        whatever the aws CLI uses here (profile, env, SSO)
 
 Options:
   --s3 URI               where results go; each run writes URI/runs/<timestamp>/
-                         (or set AVATAR_S3_URI)
+                         (default: AVATAR_S3_URI from the environment or the
+                         repo's .env file; see .env.example)
   --transcript PATH      local transcript to render
                          (default: the repo's transcripts/sample.txt)
   --gpu NAME             GPU type id, repeatable, tried in the order given.
@@ -238,6 +240,31 @@ def parse_args(argv: list[str]) -> Options:
     if not re.fullmatch(r"[0-9]+", o.volume_gb):
         raise Die("--volume-gb must be a whole number")
     return o
+
+
+def load_dotenv(path: Path) -> None:
+    """Read KEY=VALUE lines from a .env file into os.environ. Variables
+    already set in the environment win. Blank lines, # comments and a
+    leading `export ` are allowed; one layer of quotes is stripped."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        os.environ.setdefault(key, value)
 
 
 def api_key() -> str:
@@ -552,7 +579,8 @@ class Launcher:
         self.out_file = f"{self.out_name}.txt" if o.smoke else f"{self.out_name}.mp4"
 
         if not o.s3:
-            raise Die("say where results go: --s3 s3://BUCKET[/PREFIX] (or set AVATAR_S3_URI)")
+            raise Die("say where results go: --s3 s3://BUCKET[/PREFIX], or set AVATAR_S3_URI "
+                      "in the repo's .env (cp .env.example .env)")
         m = re.fullmatch(r"s3://([a-z0-9][a-z0-9.-]+[a-z0-9])(/.*)?", o.s3)
         if not m:
             raise Die("--s3 must look like s3://bucket or s3://bucket/prefix")
@@ -961,6 +989,7 @@ def guard_teardown() -> None:
 
 def main(argv: list[str]) -> int:
     try:
+        load_dotenv(Path(os.environ.get("AVATAR_ENV_FILE") or REPO_ROOT / ".env"))
         o = parse_args(argv)
         api = RunPodApi(API, api_key())
         if o.cleanup:
