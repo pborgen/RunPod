@@ -143,7 +143,17 @@ class PodRenderTest(unittest.TestCase):
     def test_smoke_dry_run_plan(self) -> None:
         rc, out = self.run_render("--s3", "s3://avatar-renders-299427288298", "--smoke", "--dry-run")
         self.assertEqual(rc, 0, out)
-        self.assertIn("  COMMUNITY|NVIDIA RTX A5000|0.16\n", out)  # cheapest with stock first
+        lines = out.splitlines()
+        start = lines.index("GPU candidates, tried in order (cloud | gpu | $/hr):")
+        self.assertEqual(lines[start + 1 : start + 7], [
+            "  COMMUNITY|NVIDIA RTX A5000|0.16",
+            "  SECURE|NVIDIA RTX A5000|0.27",
+            "  COMMUNITY|NVIDIA GeForce RTX 4090|0.34",
+            "  SECURE|NVIDIA L4|0.43",
+            "  SECURE|NVIDIA GeForce RTX 4090|0.69",
+            "  COMMUNITY|NVIDIA RTX A4000|0.09",  # no stock listed: tried last
+        ])
+        self.assertEqual(lines[start + 7], "")
         body = json.loads(out[out.index("{", out.index("Pod request")) : out.index("\n}\n") + 2])
         self.assertRegex(body["name"], r"^avatar-test-\d{8}-\d{6}$")  # --cleanup covers it
         self.assertEqual(body["mounts"], {"persistent": {"size": 10, "path": "/workspace"}})
@@ -239,6 +249,15 @@ class PodRenderTest(unittest.TestCase):
         self.assertEqual(fed[fed.index("--duration-seconds") + 1], str((15 + 30) * 60))
         presign = next(c for c in calls if c[:2] == ["s3", "presign"])
         self.assertTrue(presign[2].endswith("-smoke/smoke.txt"), presign)
+
+    def test_smoke_falls_through_unplaceable_gpus(self) -> None:
+        self.fake.create_status = 400  # every card is out of capacity
+        rc, out = self.run_render("--s3", "s3://bucket-x", "--smoke")
+        self.assertEqual(rc, 1, out)
+        creates = [p for m, p in self.fake.requests if m == "POST" and p == "/pods"]
+        self.assertEqual(len(creates), 6, out)  # one try per candidate, no retries on 400
+        self.assertIn("no candidate GPU could be placed", out)
+        self.assertEqual(self.fake.pods, {})
 
     def test_smoke_gpu_failure_still_deletes_pod(self) -> None:
         self.fake.job_rc = 50
