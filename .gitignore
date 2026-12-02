@@ -53,5 +53,5 @@ runpod/env.local.sh
 Thumbs.db
 *.lnk
 
-# test_pod.sh results
+# pod_render.py launcher logs and downloads
 test-output/

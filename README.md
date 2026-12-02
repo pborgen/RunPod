@@ -10,20 +10,24 @@ One render writes three files:
 
 Setup and the render command live in `runpod/`. Paths are taken from the checkout, so the repo can sit anywhere on the pod volume.
 
+The tooling is Python (standard library only, Python 3.8 or newer, so the Mac's built-in `python3` works). A few `.sh` names are kept as one-line shims so older commands and older checkouts still work; see [Scripts](#scripts).
+
 ## Render on a throwaway pod, results to S3
 
-From the Mac, with `curl`, `jq` and the `aws` CLI installed. The RunPod API key comes from `$RUNPOD_API_KEY` or, if that is unset, from `runpodctl`'s `~/.runpod/config.toml`. AWS credentials are whatever the `aws` CLI already uses.
+From the Mac, with `python3` and the `aws` CLI installed. The RunPod API key comes from `$RUNPOD_API_KEY` or, if that is unset, from `runpodctl`'s `~/.runpod/config.toml`. AWS credentials are whatever the `aws` CLI already uses.
 
 ```bash
-./runpod/pod_render.sh --s3 s3://avatar-renders-299427288298 --dry-run   # GPU plan and pod request
-./runpod/pod_render.sh --s3 s3://avatar-renders-299427288298             # rent, set up, render, upload, terminate
-./runpod/pod_render.sh --s3 s3://avatar-renders-299427288298 --transcript my.txt -- --voice persona_c
+python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --dry-run   # GPU plan and pod request
+python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298             # rent, set up, render, upload, terminate
+python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --transcript my.txt -- --voice persona_c
 ```
+
+`./runpod/pod_render.sh` takes the same options.
 
 One process does everything:
 
 1. Reads RunPod's live GPU catalog and tries the cheapest card with stock from an allowlist of 16 GB+ Ampere/Ada GPUs (Community or Secure Cloud, at most `--max-price`, default $0.60/hr). `--gpu NAME` (repeatable) and `--cloud` override this.
-2. Creates the pod, clones `main` onto it, runs `setup.sh --skip-echomimic`, and renders the transcript (default `transcripts/sample.txt`). It talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
+2. Creates the pod, copies `runpod/pod_job.py` onto it, and starts it. The job clones `main`, runs `setup.sh --skip-echomimic`, and renders the transcript (default `transcripts/sample.txt`). The launcher talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
 3. Uploads the video, the job's `work/` folder and every log to `s3://…/runs/<timestamp>/`, prints the listing and a 7-day link to the video. `--download` also copies the video to `test-output/<timestamp>/`.
 4. Terminates the pod and confirms with the API that it is gone.
 
@@ -31,11 +35,11 @@ The pod never gets your AWS keys. The script mints a federation token that can o
 
 The pod is always torn down:
 
-- A trap terminates it when the script ends for any reason (success, failure, Ctrl-C, closed terminal) and checks the API until it is gone. If it cannot confirm that, it prints a loud warning.
-- The pod also runs its own watchdog that deletes it after `--max-minutes` (default 150), even if the Mac sleeps or the script is killed outright.
-- `./runpod/pod_render.sh --cleanup` terminates every pod named `avatar-job-*` or `avatar-test-*`.
+- When the script ends for any reason (success, failure, Ctrl-C, `kill`, closed terminal) it terminates the pod and checks the API until it is gone. If it cannot confirm that, it prints a loud warning. A Ctrl-C while the pod is being deleted is ignored once; a second one gives up on the delete and leaves it to the watchdog. If it is stopped while a create call is still in flight, it looks the pod up by name and deletes it.
+- The pod also runs its own watchdog that deletes it after `--max-minutes` (default 150), even if the Mac sleeps or the script is killed outright with `kill -9`.
+- `python3 runpod/pod_render.py --cleanup` terminates every pod named `avatar-job-*` or `avatar-test-*`.
 
-`--keep` leaves a successful pod up for poking around (the watchdog still deletes it). See `--help`. `runpod/test_pod.sh` is kept as an alias.
+`--keep` leaves a successful pod up for poking around (the watchdog still deletes it). See `--help`.
 
 ## Rent the pod
 
@@ -151,10 +155,10 @@ Or, from the Mac, one command that uploads a transcript, renders, and downloads 
 export RUNPOD_HOST=root@213.192.6.97
 export RUNPOD_PORT=40180
 export RUNPOD_KEY="$HOME/.ssh/id_ed25519"
-./runpod/render_from_mac.sh transcript.txt ~/Desktop/sam.mp4
+python3 runpod/render_from_mac.py transcript.txt ~/Desktop/sam.mp4
 ```
 
-Extra render flags go after the two paths: `./runpod/render_from_mac.sh script.txt ~/Desktop/priya.mp4 --face persona/faces3/priya.png`.
+Extra render flags go after the two paths: `python3 runpod/render_from_mac.py script.txt ~/Desktop/priya.mp4 --face persona/faces3/priya.png`.
 
 `runpodctl` works too, if you would rather not use `scp`. On the pod, `cd /workspace/RunPod/output` and run `runpodctl send sam.mp4`. On the Mac, run the `runpodctl receive` command it prints.
 
@@ -185,3 +189,27 @@ Kokoro TTS uses torch 2.11 + CUDA 12.8 when the pod driver is 570 or newer. On a
 - CUDA not available in the Kokoro venv — the driver is older than the torch build. Re-run `bash runpod/setup.sh`. It picks a torch build the driver can run.
 - A stage fails — the script keeps `work/<job>/` and prints the last lines of `log.txt`.
 - Setup is idempotent. Delete one virtualenv (`rm -rf tts-venv`) and re-run setup to rebuild just that one. Delete a weight file to download it again.
+
+## Scripts
+
+Everything is Python. The `.sh` files that remain are one-line shims, kept so existing commands, running pod jobs, and pods with an older checkout keep working.
+
+| Command | Implementation | Runs on |
+| --- | --- | --- |
+| `python3 runpod/pod_render.py` (or `./runpod/pod_render.sh`) | `runpod/pod_render.py` | Mac |
+| `python3 runpod/render_from_mac.py` | `runpod/render_from_mac.py` | Mac |
+| `./make_video.sh` (or `python3 runpod/make_video.py`) | `runpod/make_video.py` | pod |
+| `./gen_faces.sh` (or `python3 runpod/gen_faces.py`) | `runpod/gen_faces.py` | pod |
+| `bash runpod/setup.sh` (or `python3 runpod/setup_pod.py`) | `runpod/setup_pod.py`, `runpod/download_weights.py` | pod |
+| started by `pod_render.py` | `runpod/pod_job.py` | pod |
+
+Two bits stay shell on purpose:
+
+- `runpod/setup.sh` installs `python3` with apt if a bare image lacks it, then hands over to `setup_pod.py`.
+- The pod's start command (the self-delete watchdog) is a `bash -c` string inside `pod_render.py`, because it runs as the container's entrypoint before anything else exists.
+
+Tests use a fake RunPod API and a fake `aws` CLI, so they rent nothing and need no network:
+
+```bash
+python3 -m unittest discover runpod/tests
+```

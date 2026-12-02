@@ -1,20 +1,27 @@
+#!/usr/bin/env python3
 """Generate persona stills with RealVisXL V5 (SDXL).
 
-Called by ./gen_faces.sh with the imggen virtualenv. Paths are relative to
-the repo root.
+Run as ./gen_faces.sh or python3 runpod/gen_faces.py with any Python.
+--list, --dry-run and --help need nothing installed; a real run re-executes
+itself under the imggen virtualenv. Paths are relative to the repo root.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import sys
 import time
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-import torch
-from diffusers import DPMSolverMultistepScheduler, StableDiffusionXLPipeline
-from PIL import Image, ImageDraw
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import avatar_env  # noqa: E402
+import face_catalog  # noqa: E402
+from face_catalog import ROOT, print_plan, resolve_sets  # noqa: E402
 
-from face_catalog import ROOT, print_plan, resolve_sets
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 def resolve_model() -> str:
@@ -28,6 +35,8 @@ def resolve_model() -> str:
 
 
 def contact_sheet(images: list[tuple[str, Image.Image]], columns: int, strip: str) -> Image.Image:
+    from PIL import Image, ImageDraw
+
     count = len(images)
     cols = min(columns, count)
     rows = (count + cols - 1) // cols
@@ -45,6 +54,9 @@ def contact_sheet(images: list[tuple[str, Image.Image]], columns: int, strip: st
 
 
 def generate(which: str, only: str) -> None:
+    import torch
+    from diffusers import DPMSolverMultistepScheduler, StableDiffusionXLPipeline
+
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is not available. gen_faces needs a GPU.")
     model = resolve_model()
@@ -87,6 +99,10 @@ def generate(which: str, only: str) -> None:
 
 
 def main() -> None:
+    # --list, --dry-run and --help come from the stdlib-only catalog.
+    if any(arg in ("--dry-run", "--list", "--help", "-h") for arg in sys.argv[1:]):
+        face_catalog.main()
+        return
     parser = argparse.ArgumentParser(description="Generate persona faces with RealVisXL V5.")
     parser.add_argument("--set", default="faces", choices=["faces", "faces2", "priya", "all"])
     parser.add_argument("--only", default="", help="comma-separated names inside the set")
@@ -96,6 +112,13 @@ def main() -> None:
     if args.list or args.dry_run:
         print_plan(args.set, args.only)
         return
+    avatar_env.load()
+    venv = ROOT / "imggen-venv"
+    if Path(sys.prefix).resolve() != venv.resolve():
+        py = avatar_env.venv_python("imggen-venv")
+        if not os.access(py, os.X_OK):
+            raise SystemExit("imggen-venv is missing. From the repo root, run: bash runpod/setup.sh")
+        os.execv(str(py), [str(py), str(Path(__file__).resolve()), *sys.argv[1:]])
     generate(args.set, args.only)
 
 

@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-# Repo-root shortcut. The implementation lives in runpod/make_video.sh.
-set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "${here}/runpod/make_video.sh" "$@"
+#!/bin/sh
+# Shim: the implementation is runpod/make_video.py. Kept because pod jobs,
+# render_from_mac.py and older checkouts call ./make_video.sh.
+exec python3 "$(dirname "$0")/runpod/make_video.py" "$@"
