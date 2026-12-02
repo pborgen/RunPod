@@ -114,7 +114,10 @@ Options:
   --smoke                quick end-to-end check of the plumbing, no setup or render:
                          cheapest GPU, clone, nvidia-smi and a CUDA matmul, upload
                          a small smoke.txt to S3, terminate. A few minutes and a few
-                         cents. Defaults change to --max-minutes 15, --volume-gb 10.
+                         cents. Tries every NVIDIA GPU up to $1/hr, cheapest first,
+                         Community and Secure, including ones the catalog lists
+                         without stock (last). Defaults change to --max-minutes 15,
+                         --volume-gb 10, --max-price 1.00.
   --dry-run              show the GPU plan and the pod request, create nothing
   -h, --help             this text
 
@@ -230,6 +233,8 @@ def parse_args(argv: list[str]) -> Options:
             o.max_minutes = "15"
         if "--volume-gb" not in given:
             o.volume_gb = "10"
+        if "--max-price" not in given:
+            o.max_price = "1.00"
     o.cloud = o.cloud.upper()
     if o.cloud not in ("COMMUNITY", "SECURE", "ANY"):
         raise Die("--cloud must be COMMUNITY, SECURE or ANY")
@@ -460,6 +465,15 @@ def gpu_candidates(api: RunPodApi, o: Options) -> list[tuple[str, str, object]]:
         # not required: the create call is the real test.
         picked = [r for r in rows if priced(r) and r["id"] in o.gpus]
         picked.sort(key=lambda r: (o.gpus.index(r["id"]), r["price"]))
+    elif o.smoke:
+        # Any CUDA card proves the plumbing. Catalog stock is only a hint, so
+        # cards it lists without stock are still tried, after the rest.
+        max_price = float(o.max_price)
+        picked = [
+            r for r in rows
+            if priced(r) and r["price"] <= max_price and str(r["id"]).startswith("NVIDIA")
+        ]
+        picked.sort(key=lambda r: (r["avail"] == "NONE", r["price"]))
     else:
         max_price = float(o.max_price)
         picked = [
@@ -863,6 +877,9 @@ class Launcher:
                       "Retry later, raise --max-price, or name one with --gpu.")
         if self.o.dry_run:
             return self.dry_run(candidates)
+        print(f"{len(candidates)} GPU candidate(s), tried cheapest first: "
+              + ", ".join(f"{g} {c} ${fmt_num(p)}" for c, g, p in candidates[:8])
+              + (" ..." if len(candidates) > 8 else ""), flush=True)
 
         if not shutil.which("aws"):
             raise Die("the aws CLI is not installed (on a Mac: brew install awscli)")

@@ -33,7 +33,7 @@ python3 runpod/pod_render.py --smoke --dry-run   # plan only
 python3 runpod/pod_render.py --smoke             # the real thing
 ```
 
-It rents the cheapest allowed GPU with stock, clones the repo, runs `nvidia-smi` and a small CUDA matmul with the image's PyTorch, uploads `smoke.txt` and the logs to `s3://…/runs/<timestamp>-smoke/`, prints a 7-day link to `smoke.txt`, and terminates the pod. Setup and the render are skipped. The pod is named `avatar-test-*` (so `--cleanup` covers it), its watchdog fires after 15 minutes instead of 150, and its volume is 10 GB; `--max-minutes` and `--volume-gb` still override those. All the teardown guarantees below apply unchanged.
+It tries every NVIDIA GPU up to $1/hr (any model, Community and Secure, cheapest first, cards the catalog lists without stock last), falling through to the next when one is out of capacity. It clones the repo, runs `nvidia-smi` and a small CUDA matmul with the image's PyTorch, uploads `smoke.txt` and the logs to `s3://…/runs/<timestamp>-smoke/`, prints a 7-day link to `smoke.txt`, and terminates the pod. Setup and the render are skipped. The pod is named `avatar-test-*` (so `--cleanup` covers it), its watchdog fires after 15 minutes instead of 150, and its volume is 10 GB; `--max-minutes` and `--volume-gb` still override those. All the teardown guarantees below apply unchanged.
 
 One process does everything:
 
