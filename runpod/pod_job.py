@@ -7,9 +7,14 @@ python3. It installs the aws CLI, clones the repo, runs setup and one
 render, uploads everything to S3, and writes its exit code to
 /workspace/job/rc for the launcher to read.
 
+With "mode": "smoke" in config.json it skips setup and the render: it
+records nvidia-smi and a small CUDA matmul in output/smoke.txt and uploads
+that, so the whole launch, upload and teardown path runs in minutes.
+
 Exit codes (the launcher maps them to messages):
   10/11 clone failed     12 aws CLI install failed   13 cannot write to S3
   20 setup failed        30/31 render failed         40 uploads failed
+  50 smoke-test GPU check failed
   1  this script crashed
 
 Stdlib only. It runs before the repo is cloned, so it cannot import repo code.
@@ -169,6 +174,8 @@ class Job:
             say(exc)
             self.finish(11)
         call(["git", "log", "-1", "--oneline"])
+        if cfg.get("mode") == "smoke":
+            self.smoke()
         inbox = os.path.join("work", "inbox")
         os.makedirs(inbox, exist_ok=True)
         transcript = os.path.join(inbox, cfg["transcript_name"])
@@ -194,11 +201,40 @@ class Job:
             self.finish(31)
         self.finish(0)
 
+    def smoke(self) -> None:
+        """Prove the pod has a working GPU and can write results, then finish."""
+        step("smoke test")
+        os.makedirs("output", exist_ok=True)
+        out = os.path.join("output", f"{self.out_name}.txt")
+        check = (
+            "import torch, time\n"
+            "print('torch', torch.__version__, 'cuda', torch.version.cuda)\n"
+            "assert torch.cuda.is_available(), 'CUDA is not available'\n"
+            "print('device', torch.cuda.get_device_name(0))\n"
+            "a = torch.randn(4096, 4096, device='cuda')\n"
+            "torch.cuda.synchronize(); t = time.time()\n"
+            "for _ in range(10): b = a @ a\n"
+            "torch.cuda.synchronize(); dt = time.time() - t\n"
+            "print('matmul ok: %.1f TFLOPS' % (10 * 2 * 4096 ** 3 / dt / 1e12))\n"
+        )
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(f"smoke test on {os.environ.get('RUNPOD_POD_ID', '?')} at {now()}\n\n")
+        rc = 0
+        for args in (["nvidia-smi"], [sys.executable, "-c", check]):
+            with open(out, "a", encoding="utf-8") as fh:
+                fh.write(f"$ {' '.join(args[:2])}{' ...' if len(args) > 2 else ''}\n")
+            code = self.tee(args, out, append=True)
+            with open(out, "a", encoding="utf-8") as fh:
+                fh.write(f"(exit {code})\n\n")
+            rc = rc or code
+        say(f"smoke test GPU check exit {rc}")
+        self.finish(50 if rc else 0)
+
     @staticmethod
-    def tee(args: list[str], log_path: str) -> int:
+    def tee(args: list[str], log_path: str, append: bool = False) -> int:
         """Run a command, copying its output to the job log and to log_path."""
         sys.stdout.flush()
-        with open(log_path, "wb") as log:
+        with open(log_path, "ab" if append else "wb") as log:
             try:
                 proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             except OSError as exc:

@@ -8,6 +8,7 @@ Run: python3 -m unittest discover runpod/tests
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -63,16 +64,18 @@ class PodJobTest(unittest.TestCase):
         self.s3 = self.tmp / "s3"
         self.aws_log = self.tmp / "aws.log"
 
-    def run_job(self, **env: str) -> int:
+    def run_job(self, mode: str = "render", **env: str) -> int:
         config = {
+            "mode": mode,
             "pod_name": "avatar-job-test", "branch": "main", "repo_url": str(self.repo),
             "remote_dir": str(self.tmp / "RunPod"), "transcript_name": "my script.txt",
-            "out_name": "render", "run_uri": "s3://bucket/runs/20261202-000000",
+            "out_name": "smoke" if mode == "smoke" else "render", "run_uri": "s3://bucket/runs/20261202-000000",
             "setup_args": ["--skip-echomimic"], "render_args": ["--voice", "persona_b"],
             "job_dir": str(self.job_dir), "awscli_dir": str(self.awscli),
         }
         cfg = self.job_dir / "config.json"
         cfg.write_text(json.dumps(config))
+        env.setdefault("PATH", os.environ["PATH"])
         proc = subprocess.run([sys.executable, str(JOB), str(cfg)], timeout=120,
                               env=env_with(FAKE_AWS_LOG=str(self.aws_log), FAKE_S3_DIR=str(self.s3), **env))
         rc_file = (self.job_dir / "rc").read_text().strip()
@@ -122,6 +125,50 @@ class PodJobTest(unittest.TestCase):
     def test_clone_failure(self) -> None:
         (self.repo / ".git").rename(self.repo / "not-git")
         self.assertEqual(self.run_job(), 10)
+
+    # ---------------------------------------------------------- smoke mode
+
+    def fake_gpu(self, cuda: bool = True) -> dict:
+        """A fake nvidia-smi on PATH and a fake torch on PYTHONPATH."""
+        bin_dir = self.tmp / "gpu-bin"
+        bin_dir.mkdir(exist_ok=True)
+        smi = bin_dir / "nvidia-smi"
+        smi.write_text("#!/bin/sh\necho 'NVIDIA RTX A5000 fake'\n")
+        smi.chmod(0o755)
+        torch = self.tmp / "pylib" / "torch"
+        torch.mkdir(parents=True, exist_ok=True)
+        (torch / "__init__.py").write_text(
+            "import types\n"
+            "__version__ = '2.4.0-fake'\n"
+            "version = types.SimpleNamespace(cuda='12.4')\n"
+            "class _T:\n"
+            "    def __matmul__(self, other): return self\n"
+            "def randn(*a, **k): return _T()\n"
+            f"cuda = types.SimpleNamespace(is_available=lambda: {cuda}, synchronize=lambda: None,\n"
+            "                              get_device_name=lambda i: 'NVIDIA RTX A5000')\n"
+        )
+        return {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(self.tmp / "pylib")}
+
+    def test_smoke_success_skips_setup_and_render(self) -> None:
+        self.assertEqual(self.run_job("smoke", **self.fake_gpu()), 0, self.log())
+        log = self.log()
+        self.assertNotIn("setup args", log)
+        self.assertNotIn("render args", log)
+        self.assertIn("matmul ok", log)
+        self.assertEqual(self.uploaded(), [
+            "runs/20261202-000000/logs/pod-run.log",
+            "runs/20261202-000000/logs/started.txt",
+            "runs/20261202-000000/smoke.txt",
+        ])
+        smoke = (self.s3 / "runs/20261202-000000/smoke.txt").read_text()
+        self.assertIn("NVIDIA RTX A5000 fake", smoke)
+        self.assertIn("device NVIDIA RTX A5000", smoke)
+        self.assertEqual(read_aws_keys(self.aws_log), {"ASIAFAKE"})
+
+    def test_smoke_without_cuda_fails_but_uploads(self) -> None:
+        self.assertEqual(self.run_job("smoke", **self.fake_gpu(cuda=False)), 50, self.log())
+        self.assertIn("CUDA is not available", self.log())
+        self.assertIn("runs/20261202-000000/smoke.txt", self.uploaded())
 
 
 if __name__ == "__main__":

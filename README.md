@@ -24,6 +24,17 @@ python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --transcript 
 
 `./runpod/pod_render.sh` takes the same options.
 
+### Quick smoke test (a few minutes, a few cents)
+
+Before spending an hour or two on a real render, check the whole path with `--smoke`:
+
+```bash
+python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --smoke --dry-run   # plan only
+python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --smoke             # the real thing
+```
+
+It rents the cheapest allowed GPU with stock, clones the repo, runs `nvidia-smi` and a small CUDA matmul with the image's PyTorch, uploads `smoke.txt` and the logs to `s3://…/runs/<timestamp>-smoke/`, prints a 7-day link to `smoke.txt`, and terminates the pod. Setup and the render are skipped. The pod is named `avatar-test-*` (so `--cleanup` covers it), its watchdog fires after 15 minutes instead of 150, and its volume is 10 GB; `--max-minutes` and `--volume-gb` still override those. All the teardown guarantees below apply unchanged.
+
 One process does everything:
 
 1. Reads RunPod's live GPU catalog and tries the cheapest card with stock from an allowlist of 16 GB+ Ampere/Ada GPUs (Community or Secure Cloud, at most `--max-price`, default $0.60/hr). `--gpu NAME` (repeatable) and `--cloud` override this.

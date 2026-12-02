@@ -5,6 +5,7 @@ Run this from the Mac (needs python3 and the aws CLI with working creds):
 
   python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298
   python3 runpod/pod_render.py --s3 s3://bucket/prefix --transcript t.txt -- --voice persona_c
+  python3 runpod/pod_render.py --s3 s3://avatar-renders-299427288298 --smoke   # a few minutes, a few cents
 
 (./runpod/pod_render.sh is the same command.)
 
@@ -53,6 +54,7 @@ JOB_SOURCE = HERE / "pod_job.py"
 
 API = os.environ.get("RUNPOD_API_URL", "https://api.runpod.io/v2")
 NAME_PREFIX = "avatar-job-"
+SMOKE_PREFIX = "avatar-test-"
 CLEANUP_PREFIXES = ("avatar-job-", "avatar-test-")
 REPO_URL = "https://github.com/pborgen/runpod.git"
 REMOTE_DIR = "/workspace/RunPod"
@@ -107,6 +109,10 @@ Options:
   --keep                 on success, leave the pod up for poking around.
                          The --max-minutes watchdog still deletes it.
   --cleanup              terminate every avatar-job-* / avatar-test-* pod and exit
+  --smoke                quick end-to-end check of the plumbing, no setup or render:
+                         cheapest GPU, clone, nvidia-smi and a CUDA matmul, upload
+                         a small smoke.txt to S3, terminate. A few minutes and a few
+                         cents. Defaults change to --max-minutes 15, --volume-gb 10.
   --dry-run              show the GPU plan and the pod request, create nothing
   -h, --help             this text
 
@@ -168,6 +174,7 @@ class Options:
         self.keep = False
         self.cleanup = False
         self.dry_run = False
+        self.smoke = False
 
 
 def parse_args(argv: list[str]) -> Options:
@@ -177,6 +184,7 @@ def parse_args(argv: list[str]) -> Options:
         "--transcript": "transcript", "--branch": "branch", "--out-dir": "out_dir",
         "--volume-gb": "volume_gb", "--image": "image",
     }
+    given: set[str] = set()
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -185,6 +193,7 @@ def parse_args(argv: list[str]) -> Options:
                 eprint(USAGE.rstrip("\n"))
                 raise Die(f"{arg} needs a value")
             value = argv[i + 1]
+            given.add(arg)
             if arg == "--gpu":
                 o.gpus.append(value)
             else:
@@ -201,6 +210,8 @@ def parse_args(argv: list[str]) -> Options:
             o.cleanup = True
         elif arg == "--dry-run":
             o.dry_run = True
+        elif arg == "--smoke":
+            o.smoke = True
         elif arg in ("-h", "--help"):
             print(USAGE, end="")
             sys.exit(0)
@@ -211,6 +222,12 @@ def parse_args(argv: list[str]) -> Options:
             eprint(USAGE.rstrip("\n"))
             raise Die(f"unknown option {arg}")
         i += 1
+    if o.smoke:
+        # Nothing heavy is installed, so a short fuse and a small volume do.
+        if "--max-minutes" not in given:
+            o.max_minutes = "15"
+        if "--volume-gb" not in given:
+            o.volume_gb = "10"
     o.cloud = o.cloud.upper()
     if o.cloud not in ("COMMUNITY", "SECURE", "ANY"):
         raise Die("--cloud must be COMMUNITY, SECURE or ANY")
@@ -515,6 +532,7 @@ JOB_EXIT_MESSAGES = {
     30: "make_video.sh failed (exit 30); logs: {uri}/logs/ and {uri}/work/",
     31: "make_video.sh failed (exit 31); logs: {uri}/logs/ and {uri}/work/",
     40: "render succeeded but some uploads failed (exit 40); see the log above",
+    50: "smoke test: the GPU check failed on the pod (exit 50); log: {uri}/logs/pod-run.log",
 }
 
 
@@ -525,12 +543,13 @@ class Launcher:
         self.pods = Pods(api)
         self.max_minutes = int(o.max_minutes)
         self.transcript = Path(o.transcript or REPO_ROOT / "transcripts" / "sample.txt")
-        if not self.transcript.is_file():
+        if not o.smoke and not self.transcript.is_file():
             raise Die(f"transcript not found: {self.transcript}")
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.out_dir = Path(o.out_dir or REPO_ROOT / "test-output" / self.stamp)
-        self.pod_name = NAME_PREFIX + self.stamp
-        self.out_name = "render"
+        self.pod_name = (SMOKE_PREFIX if o.smoke else NAME_PREFIX) + self.stamp
+        self.out_name = "smoke" if o.smoke else "render"
+        self.out_file = f"{self.out_name}.txt" if o.smoke else f"{self.out_name}.mp4"
 
         if not o.s3:
             raise Die("say where results go: --s3 s3://BUCKET[/PREFIX] (or set AVATAR_S3_URI)")
@@ -541,7 +560,7 @@ class Launcher:
         prefix = m.group(2) or ""
         prefix = prefix[1:] if prefix.startswith("/") else prefix
         prefix = prefix[:-1] if prefix.endswith("/") else prefix
-        self.run_key = (prefix + "/" if prefix else "") + f"runs/{self.stamp}"
+        self.run_key = (prefix + "/" if prefix else "") + f"runs/{self.stamp}" + ("-smoke" if o.smoke else "")
         self.run_uri = f"s3://{self.bucket}/{self.run_key}"
         self.region = "us-east-1"
 
@@ -555,6 +574,7 @@ class Launcher:
 
     def job_config(self) -> dict:
         return {
+            "mode": "smoke" if self.o.smoke else "render",
             "pod_name": self.pod_name,
             "branch": self.o.branch,
             "repo_url": REPO_URL,
@@ -738,9 +758,12 @@ class Launcher:
         log(f"watchdog's pod key can read its own pod: HTTP {key_check.strip() or '?'}")
 
     def start_job(self, aws_env: str) -> None:
-        log(f"uploading {self.transcript.name}, the job script and scoped S3 credentials")
-        if not self.put_file(self.transcript.read_bytes(), f"{JOB_DIR}/transcript.txt"):
-            raise Die("could not copy the transcript")
+        if self.o.smoke:
+            log("smoke test: uploading the job script and scoped S3 credentials")
+        else:
+            log(f"uploading {self.transcript.name}, the job script and scoped S3 credentials")
+            if not self.put_file(self.transcript.read_bytes(), f"{JOB_DIR}/transcript.txt"):
+                raise Die("could not copy the transcript")
         if not self.put_file(JOB_SOURCE.read_bytes(), f"{JOB_DIR}/job.py", "755"):
             raise Die("could not copy the job script")
         config = json.dumps(self.job_config(), indent=2).encode()
@@ -793,17 +816,17 @@ class Launcher:
             parts = line.split(None, 3)
             if len(parts) == 4:
                 print(f"  {parts[2]:>10}  {parts[3]}")
-        r = aws("s3", "presign", f"{self.run_uri}/{self.out_name}.mp4", "--expires-in", "604800",
+        r = aws("s3", "presign", f"{self.run_uri}/{self.out_file}", "--expires-in", "604800",
                 "--region", self.region)
         url = r.stdout.decode(errors="replace").strip() if r.returncode == 0 else ""
         if url:
-            log(f"7-day link to the video: {url}")
+            log(f"7-day link to the {'smoke artifact' if self.o.smoke else 'video'}: {url}")
         if self.o.download:
             r = aws("s3", "cp", "--only-show-errors", "--recursive", "--exclude", "*",
                     "--include", f"{self.out_name}.*", f"{self.run_uri}/", f"{self.out_dir}/", capture=False)
             if r.returncode == 0:
                 log(f"downloaded to {self.out_dir}")
-        print(f"OUTPUT={self.run_uri}/{self.out_name}.mp4")
+        print(f"OUTPUT={self.run_uri}/{self.out_file}")
 
     def run(self) -> int:
         candidates = gpu_candidates(self.api, self.o)
@@ -854,7 +877,8 @@ class Launcher:
         self.start_job(aws_env)
         rc = self.stream_until_done()
         if rc == 0:
-            log("setup, render and upload succeeded")
+            log("smoke test passed: pod, GPU, clone and S3 upload all work" if self.o.smoke
+                else "setup, render and upload succeeded")
         else:
             msg = JOB_EXIT_MESSAGES.get(rc, f"job ended with exit {rc}; log: {{uri}}/logs/pod-run.log")
             raise Die(msg.format(uri=self.run_uri))
