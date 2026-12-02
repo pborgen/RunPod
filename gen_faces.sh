@@ -1,5 +1,3 @@
-#!/usr/bin/env bash
-# Repo-root shortcut. The implementation lives in runpod/gen_faces.sh.
-set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "${here}/runpod/gen_faces.sh" "$@"
+#!/bin/sh
+# Shim: the implementation is runpod/gen_faces.py.
+exec python3 "$(dirname "$0")/runpod/gen_faces.py" "$@"
