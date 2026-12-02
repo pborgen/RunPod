@@ -118,6 +118,25 @@ class PodRenderTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.fake.auth, {"Bearer from-config"})
 
+    def test_smoke_dry_run_plan(self) -> None:
+        rc, out = self.run_render("--s3", "s3://avatar-renders-299427288298", "--smoke", "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  COMMUNITY|NVIDIA RTX A5000|0.16\n", out)  # cheapest with stock first
+        body = json.loads(out[out.index("{", out.index("Pod request")) : out.index("\n}\n") + 2])
+        self.assertRegex(body["name"], r"^avatar-test-\d{8}-\d{6}$")  # --cleanup covers it
+        self.assertEqual(body["mounts"], {"persistent": {"size": 10, "path": "/workspace"}})
+        self.assertIn("sleep 900;", body["entrypoint"][2])  # 15-minute watchdog
+        self.assertRegex(out, r"s3://avatar-renders-299427288298/runs/\d{8}-\d{6}-smoke/")
+        self.assertIn('"mode": "smoke"', out)
+        self.assertEqual(self.fake.pods, {})
+
+    def test_smoke_keeps_explicit_limits(self) -> None:
+        rc, out = self.run_render("--s3", "s3://b-1", "--smoke", "--dry-run", "--max-minutes", "30",
+                                  "--volume-gb", "20")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("sleep 1800;", out)
+        self.assertIn('"size": 20', out)
+
     # ------------------------------------------------------------ cleanup
 
     def test_cleanup_terminates_only_our_pods_across_pages(self) -> None:
@@ -180,6 +199,39 @@ class PodRenderTest(unittest.TestCase):
         self.assertEqual(calls[-1][:2], ["s3", "cp"])  # launcher log goes up last
         self.assertTrue(calls[-1][-1].endswith("/logs/launcher.log"))
         self.assertIn("launcher exit 0", (self.tmp / "out" / "launcher.log").read_text())
+
+    def test_smoke_run_uploads_and_deletes_pod(self) -> None:
+        rc, out = self.run_render("--s3", "s3://avatar-renders-299427288298", "--smoke",
+                                  "--transcript", str(self.tmp / "missing.txt"))
+        self.assertEqual(rc, 0, out)
+        self.assert_pod_deleted(out)
+        self.assertIn("smoke test passed: pod, GPU, clone and S3 upload all work", out)
+        self.assertIn("7-day link to the smoke artifact:", out)
+        self.assertRegex(out, r"OUTPUT=s3://avatar-renders-299427288298/runs/\d{8}-\d{6}-smoke/smoke\.txt")
+        self.assertNotIn("/workspace/job/transcript.txt", self.fake.files)
+        config = json.loads(self.fake.files["/workspace/job/config.json"])
+        self.assertEqual(config["mode"], "smoke")
+        self.assertEqual(config["out_name"], "smoke")
+        calls = read_aws_log(self.aws_log)
+        fed = next(c for c in calls if c[:2] == ["sts", "get-federation-token"])
+        self.assertEqual(fed[fed.index("--duration-seconds") + 1], str((15 + 30) * 60))
+        presign = next(c for c in calls if c[:2] == ["s3", "presign"])
+        self.assertTrue(presign[2].endswith("-smoke/smoke.txt"), presign)
+
+    def test_smoke_gpu_failure_still_deletes_pod(self) -> None:
+        self.fake.job_rc = 50
+        rc, out = self.run_render("--s3", "s3://bucket-x", "--smoke")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("error: smoke test: the GPU check failed on the pod (exit 50)", out)
+        self.assert_pod_deleted(out)
+
+    def test_smoke_ctrl_c_deletes_pod(self) -> None:
+        proc = self.launch("--s3", "s3://bucket-x", "--smoke")
+        self.fake.rc_after_polls = 10 ** 6
+        self.fake.on_stream = lambda: proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 130, out)
+        self.assert_pod_deleted(out)
 
     def test_job_failure_still_deletes_pod(self) -> None:
         self.fake.job_rc = 20
