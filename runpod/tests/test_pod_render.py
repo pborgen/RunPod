@@ -41,6 +41,7 @@ class PodRenderTest(unittest.TestCase):
             "AVATAR_SLEEP_SCALE": "0.001",
             "FAKE_AWS_LOG": str(self.aws_log),
             "AVATAR_S3_URI": "",
+            "AVATAR_ENV_FILE": str(self.tmp / "no.env"),  # never the developer's real .env
         }
         base.update(extra)
         return env_with(**base)
@@ -109,6 +110,27 @@ class PodRenderTest(unittest.TestCase):
             self.assertEqual(rc, 1, out)
             self.assertIn(f"error: {msg}", out)
         self.assertEqual(self.fake.pods, {})
+
+    def test_s3_default_from_dotenv(self) -> None:
+        env_file = self.tmp / ".env"
+        env_file.write_text("# results\nexport AVATAR_S3_URI=\"s3://from-dotenv/pre\"  \nJUNK LINE\n")
+        env = self.env(AVATAR_ENV_FILE=str(env_file))
+        del env["AVATAR_S3_URI"]
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--smoke", "--dry-run"], capture_output=True,
+                              text=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("s3://from-dotenv/pre/runs/", proc.stdout)
+        # --s3 still wins over .env
+        rc, out = self.run_render("--s3", "s3://flag-wins", "--dry-run", AVATAR_ENV_FILE=str(env_file))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("s3://flag-wins/runs/", out)
+
+    def test_environment_beats_dotenv(self) -> None:
+        env_file = self.tmp / ".env"
+        env_file.write_text("AVATAR_S3_URI=s3://from-dotenv\n")
+        rc, out = self.run_render("--dry-run", AVATAR_ENV_FILE=str(env_file), AVATAR_S3_URI="s3://from-env")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("s3://from-env/runs/", out)
 
     def test_api_key_from_runpodctl_config(self) -> None:
         (self.tmp / ".runpod").mkdir()
