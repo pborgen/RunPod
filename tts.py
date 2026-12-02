@@ -2,7 +2,7 @@
 --voice accepts:
   * a Kokoro voice id            e.g. am_michael
   * a blend spec                 e.g. "am_michael:0.5,am_fenrir:0.3,am_puck:0.2"
-  * a saved persona voice name   e.g. persona   (loads voices\\persona.pt)
+  * a saved persona voice name   e.g. persona_c (loads voices/persona_c.pt)
   * a path to a .pt voice tensor
 """
 import argparse, os, re, numpy as np, soundfile as sf, torch

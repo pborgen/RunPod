@@ -4,7 +4,7 @@ venv/
 .venv/
 env/
 
-# Third-party clones (reinstall from setup.md or runpod/setup.sh)
+# Third-party clones (reinstall with bash runpod/setup.sh)
 SadTalker/
 LivePortrait/
 MuseTalk/

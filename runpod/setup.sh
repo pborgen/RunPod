@@ -32,14 +32,9 @@ EOF
   esac
 done
 
-if [[ -d /workspace && -w /workspace ]]; then
-  case "${AVATAR_ROOT}" in
-    /workspace|/workspace/*) AVATAR_DATA="${AVATAR_ROOT}" ;;
-    *) AVATAR_DATA="/workspace/avatar-studio" ;;
-  esac
-else
-  AVATAR_DATA="${AVATAR_ROOT}"
-fi
+# Weights, virtualenvs, and caches stay in this checkout. Clone the repo onto
+# the pod network volume so a stop keeps them. There is no second install path.
+AVATAR_DATA="${AVATAR_ROOT}"
 export AVATAR_DATA
 
 SADTALKER_URL="https://github.com/OpenTalker/SadTalker.git"
@@ -68,9 +63,9 @@ select_tts_cuda() {
     TTS_INDEX="cu128"
     TTS_TORCH="2.11.0"
     if [[ -z "${major}" ]]; then
-      TTS_REASON="nvidia-smi was not available; using the Windows pin torch 2.11.0+cu128"
+      TTS_REASON="nvidia-smi was not available; using torch 2.11.0+cu128"
     else
-      TTS_REASON="driver ${major} can run the Windows pin, torch 2.11.0+cu128"
+      TTS_REASON="driver ${major} can run torch 2.11.0+cu128"
     fi
   elif [[ "${major}" -ge 550 ]]; then
     TTS_INDEX="cu124"
@@ -97,21 +92,6 @@ if [[ -d /workspace ]]; then
   free_gb="$(df -Pk /workspace | awk 'NR==2 { printf "%d", $4/1024/1024 }')"
   echo "free:  ${free_gb} GB on /workspace (100 GB volume is a comfortable size)"
 fi
-
-bind_dir() {
-  local name="$1"
-  local phys="${AVATAR_DATA}/${name}"
-  local link="${AVATAR_ROOT}/${name}"
-  if [[ "${phys}" == "${link}" ]]; then
-    return 0
-  fi
-  if [[ -e "${link}" && ! -L "${link}" ]]; then
-    echo "error: ${link} exists and is not a symlink." >&2
-    echo "Clone this repo into /workspace, or move that directory away." >&2
-    exit 1
-  fi
-  ln -sfn "${phys}" "${link}"
-}
 
 write_env() {
   local dest="${AVATAR_ROOT}/runpod/env.local.sh"
@@ -253,7 +233,6 @@ pin_repo() {
     echo "DRY-RUN clone ${url} -> ${dest} @ ${sha}"
     return 0
   fi
-  bind_dir "${name}"
   if [[ ! -d "${dest}/.git" ]]; then
     mkdir -p "${dest}"
     git_repo "${dest}" init
@@ -291,7 +270,6 @@ reset_venv() {
   local dir="${AVATAR_DATA}/${name}"
   echo "creating ${name} (python ${pyver})"
   rm -rf "${dir}"
-  bind_dir "${name}"
   uv venv "${dir}" --python "${pyver}"
 }
 
@@ -457,8 +435,8 @@ install_mmcv() {
 
 install_chumpy() {
   local py="$1"
-  # chumpy 0.70 imports pip from inside setup.py, which breaks build isolation
-  # on Linux the same way it did on Windows. Install it before the freeze file.
+  # chumpy 0.70 imports pip from inside setup.py, which breaks build isolation.
+  # Install it before the freeze file.
   if "${py}" -c 'import chumpy' >/dev/null 2>&1; then
     echo "chumpy already installed"
     return 0
@@ -524,11 +502,6 @@ apt_install git curl ca-certificates unzip xz-utils build-essential pkg-config l
 if [[ "${DRY_RUN}" -eq 0 ]]; then
   mkdir -p "${AVATAR_DATA}/.tools" "${AVATAR_DATA}/.cache/huggingface" "${AVATAR_DATA}/models" \
     "${AVATAR_DATA}/work" "${AVATAR_DATA}/output"
-  bind_dir .tools
-  bind_dir .cache
-  bind_dir models
-  bind_dir work
-  bind_dir output
   write_env
 fi
 export_runtime

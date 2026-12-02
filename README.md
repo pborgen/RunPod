@@ -8,7 +8,7 @@ One render writes three files:
 - `out.webm` — VP9 with a real alpha channel
 - `out.mov` — ProRes 4444 with a real alpha channel
 
-The Windows scripts are still at the repo root and still run on the Windows PC. See [Windows PC](#windows-pc) below. RunPod setup and the Linux render command live in `runpod/`.
+Setup and the render command live in `runpod/`. Paths are taken from the checkout, so the repo can sit anywhere on the pod volume.
 
 ## Render on a throwaway pod, results to S3
 
@@ -164,7 +164,7 @@ In the console, open the pod and click **Stop**. GPU billing stops. The network 
 
 ## What setup installs
 
-Pinned commits (same ones as `setup.md`):
+Pinned commits:
 
 | Folder | Repo | Commit |
 | --- | --- | --- |
@@ -175,19 +175,9 @@ Pinned commits (same ones as `setup.md`):
 
 Separate virtualenvs, because the stacks pin different PyTorch builds: `tts-venv` (Kokoro, Python 3.12), `sadtalker-venv`, `lp-venv` (LivePortrait and background matting), `imggen-venv` (RealVisXL), `musetalk-venv` (torch 2.0.1 + mmcv), `echomimic-venv`. Weights go under those checkouts and `models/`, on the volume. Nothing in that list is committed.
 
-EchoMimic is downloaded and its venv is built. `make_video.sh` does not call it. The Windows pipeline does not either.
+EchoMimic is downloaded and its venv is built. `make_video.sh` does not call it.
 
-Kokoro TTS uses torch 2.11 + CUDA 12.8 when the pod driver is 570 or newer (the Windows pin). On an older driver, setup drops to torch 2.6 + CUDA 12.4, or torch 2.5 + CUDA 12.1, and says so.
-
-## Windows PC
-
-The PowerShell pipeline is the files at the repo root: `make_video.ps1`, `tts.py`, `matte.py`, `persona/`, `voices/`, and the `requirements-*.txt` freezes. `make_video.ps1` looks for virtualenvs and the third-party clones next to itself, which is the existing `C:\Users\pborg\avatar-studio` layout. [setup.md](setup.md) is the Windows rebuild guide.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\pborg\avatar-studio\make_video.ps1 -Transcript C:\path\script.txt -Output C:\path\out.mp4
-```
-
-`imagegen\gen_faces.py`, `gen_faces2.py`, and `gen_priya_dark.py` are unchanged and still point at the Windows Hugging Face cache. On a pod, use `./gen_faces.sh`.
+Kokoro TTS uses torch 2.11 + CUDA 12.8 when the pod driver is 570 or newer. On an older driver, setup drops to torch 2.6 + CUDA 12.4, or torch 2.5 + CUDA 12.1, and says so.
 
 ## If something fails
 

@@ -1,7 +1,7 @@
 """Generate persona stills with RealVisXL V5 (SDXL).
 
-The Windows scripts in imagegen/ are unchanged. On a pod, use ./gen_faces.sh,
-which calls this file with the imggen virtualenv.
+Called by ./gen_faces.sh with the imggen virtualenv. Paths are relative to
+the repo root.
 """
 
 from __future__ import annotations

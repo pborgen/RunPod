@@ -1,7 +1,6 @@
 """Persona prompts for RealVisXL. Stdlib only, so --dry-run needs no GPU venv.
 
-The Windows scripts in imagegen/ are unchanged. This catalog is what
-runpod/gen_faces.py renders.
+Prompt catalog for runpod/gen_faces.py. Output paths are under the repo root.
 """
 
 from __future__ import annotations

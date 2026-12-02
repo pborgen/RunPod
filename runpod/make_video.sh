@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Transcript -> talking-head video. Linux port of make_video.ps1.
+# Transcript -> talking-head video.
 # Defaults: Sam (persona/face.png), voice persona_c, MuseTalk, liveliness 1.3,
 # 512px, transparent background (mp4 + VP9 webm + ProRes 4444 mov).
 set -euo pipefail
@@ -33,7 +33,7 @@ usage() {
   cat <<'EOF'
 Usage: ./make_video.sh TRANSCRIPT [OUTPUT] [options]
 
-Defaults match the Windows pipeline: voice persona_c, motion musetalk,
+Defaults: voice persona_c, motion musetalk,
 liveliness 1.3, output size 512, background transparent (mp4 + webm + mov).
 
 Options (PowerShell names work too, for example --Voice or -Voice):
@@ -266,7 +266,7 @@ if [[ ! "${OUTPUT_SIZE}" =~ ^[0-9]+$ ]] || [[ "${OUTPUT_SIZE}" -lt 1 ]]; then
   exit 1
 fi
 
-# Same rule as make_video.ps1: a transparent background always writes both alpha files.
+# A transparent background always writes both alpha files.
 if [[ "${BACKGROUND}" == transparent ]]; then
   ALPHA="both"
 fi

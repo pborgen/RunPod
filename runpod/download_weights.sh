@@ -10,14 +10,7 @@ if [[ -z "${HF_HOME:-}" ]]; then
   avatar_load
 fi
 if [[ -z "${AVATAR_DATA:-}" ]]; then
-  if [[ -d /workspace && -w /workspace ]]; then
-    case "${AVATAR_ROOT}" in
-      /workspace|/workspace/*) AVATAR_DATA="${AVATAR_ROOT}" ;;
-      *) AVATAR_DATA="/workspace/avatar-studio" ;;
-    esac
-  else
-    AVATAR_DATA="${AVATAR_ROOT}"
-  fi
+  AVATAR_DATA="${AVATAR_ROOT}"
 fi
 
 DRY_RUN="${DRY_RUN:-0}"
@@ -91,7 +84,7 @@ MODELS="${AVATAR_DATA}/models"
 
 echo "downloading weights into ${AVATAR_DATA}"
 
-# SadTalker checkpoints and GFPGAN (same URLs as dl_weights.ps1).
+# SadTalker checkpoints and GFPGAN.
 SAD_REL="https://github.com/OpenTalker/SadTalker/releases/download/v0.0.2-rc"
 fetch "${SAD_REL}/mapping_00109-model.pth.tar" "${ST}/checkpoints/mapping_00109-model.pth.tar" 1000000
 fetch "${SAD_REL}/mapping_00229-model.pth.tar" "${ST}/checkpoints/mapping_00229-model.pth.tar" 1000000
