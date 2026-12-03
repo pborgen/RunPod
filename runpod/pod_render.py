@@ -105,7 +105,7 @@ Options:
   --out-dir DIR          local folder for the launcher log
                          (default: ./test-output/<timestamp>)
   --download             also copy the rendered video from S3 to --out-dir
-  --volume-gb N          pod volume at /workspace (default 80)
+  --volume-gb N          pod volume at /workspace (default 100; setup alone needs ~81 GB)
   --image NAME           container image (default: a RunPod PyTorch image)
   --with-echomimic       also install EchoMimic (about 12 GB more)
   --keep                 on success, leave the pod up for poking around.
@@ -172,7 +172,7 @@ class Options:
         self.branch = "main"
         self.out_dir = ""
         self.download = False
-        self.volume_gb = "80"
+        self.volume_gb = "100"
         self.image = DEFAULT_IMAGE
         self.setup_args = ["--skip-echomimic"]
         self.render_args: list[str] = []
@@ -447,7 +447,21 @@ def gpu_candidates(api: RunPodApi, o: Options) -> list[tuple[str, str, object]]:
     clouds = ["COMMUNITY", "SECURE"] if o.cloud == "ANY" else [o.cloud]
     rows = []
     for c in clouds:
-        r = api("GET", f"/catalog/gpus?include=AVAILABILITY&product=POD&cloud={c}")
+        path = f"/catalog/gpus?include=AVAILABILITY&product=POD&cloud={c}"
+        r = api("GET", path)
+        # Console keys made with "All" lack catalog:read, while older keys
+        # that have it cannot use exec. RUNPOD_CATALOG_API_KEY lets a second
+        # key read the catalog only; everything else uses RUNPOD_API_KEY.
+        if r.status == 403 and "catalog:read" in r.detail():
+            alt = os.environ.get("RUNPOD_CATALOG_API_KEY", "")
+            if not alt:
+                raise Die("this RunPod API key cannot read the GPU catalog (it lacks catalog:read). "
+                          "Set RUNPOD_CATALOG_API_KEY to a key that can (any older full-access key works); "
+                          "it is used only to list GPUs.")
+            if api.key != alt:
+                api = RunPodApi(api.base, alt)
+                log("reading the GPU catalog with RUNPOD_CATALOG_API_KEY")
+                r = api("GET", path)
         if not r.ok:
             raise Die(f"could not read the GPU catalog (HTTP {r.status_text}) {r.detail()}")
         for g in (r.json() or {}).get("gpus") or []:
@@ -610,6 +624,7 @@ class Launcher:
         self.pod_id = ""
         self.create_attempted = False
         self.transport = ""
+        self.last_exec_error = ""
         self.finished = False
 
     # -------------------------------------------------------------- the job
@@ -696,13 +711,17 @@ class Launcher:
                 else:
                     code = data.get("exitCode")
                     code = 1 if code is None else int(code)
+                if code != 0:
+                    err = str(data.get("stderr") or "").strip()
+                    self.last_exec_error = f"exit {code}" + (f": {err[:300]}" if err else "")
                 return code, str(out)
             if r.status in (409, 429, 502, 503, 504, 0):
                 sleep(i * 3)
                 continue
             break
+        self.last_exec_error = f"HTTP {r.status_text} {r.detail() or r.body[:300]}".strip()
         if not quiet:
-            eprint(f"exec failed: HTTP {r.status_text} {r.detail()}")
+            eprint(f"exec failed: {self.last_exec_error}")
         return 1, ""
 
     def put_file(self, src: bytes, dst: str, mode: str = "644") -> bool:
@@ -782,12 +801,31 @@ class Launcher:
         cost = info["cost"] if info.get("cost") is not None else "?"
         log(f"running on {gpu} in {info.get('dataCenterId') or '?'}, ${fmt_num(cost)}/hr")
 
+        # Log each new reason the probe fails, and keep an eye on the pod
+        # itself: a container that crash-loops never answers exec.
+        seen = ""
         for i in range(1, 61):
             if self.rexec("true", quiet=True)[0] == 0:
                 self.transport = "exec"
                 break
+            if self.last_exec_error != seen:
+                seen = self.last_exec_error
+                log(f"  exec not answering yet: {seen}")
+            if seen.startswith(("HTTP 401", "HTTP 403")):
+                raise Die(f"RunPod refused to run commands on the pod ({seen}). The API key needs "
+                          "permission to run commands on pods: create one at runpod.io > Settings > "
+                          "API Keys with that access and put it in RUNPOD_API_KEY.")
+            if i % 6 == 0:
+                r = self.api("GET", f"/pods/{self.pod_id}")
+                if r.ok:
+                    info = r.json() or {}
+                    status = str(info.get("status") or "?")
+                    log(f"  pod status {status}, uptime {info.get('uptimeSeconds', '?')}s, "
+                        f"last status change: {info.get('lastStatusChange') or '?'}")
+                    if status in ("EXITED", "ERROR", "TERMINATED"):
+                        raise Die(f"pod went to {status} while waiting for it to answer commands")
             if i >= 60:
-                raise Die("the pod never answered commands within 10 minutes")
+                raise Die(f"the pod never answered commands within 10 minutes (last error: {seen or '?'})")
             sleep(10)
         deadline = self.rexec("date -u -d @$(cat /workspace/job/watchdog.deadline) 2>/dev/null || echo MISSING")[1]
         log(f"pod answers; watchdog deadline: {deadline.strip()}")

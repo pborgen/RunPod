@@ -1,0 +1,5 @@
+{
+  "python.testing.unittestEnabled": true,
+  "python.testing.unittestArgs": ["-v", "-s", "runpod/tests", "-p", "test_*.py"],
+  "python.testing.pytestEnabled": false
+}

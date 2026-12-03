@@ -28,7 +28,7 @@ def run(*args: str, **env: str) -> tuple[int, str]:
 
 class MakeVideoTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="make-video-test-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="make-video-test-")).resolve()  # /var -> /private/var on macOS
         (self.tmp / "bin").mkdir()
         ff = self.tmp / "bin" / "ffmpeg"
         ff.write_text("#!/bin/sh\nexit 0\n")

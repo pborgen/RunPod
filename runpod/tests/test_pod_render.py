@@ -83,7 +83,7 @@ class PodRenderTest(unittest.TestCase):
         self.assertFalse(any(m != "GET" for m, _ in self.fake.requests))
         body = json.loads(out[out.index("{", out.index("Pod request")) : out.index("\n}\n") + 2])
         self.assertEqual(body["gpu"], {"id": "NVIDIA RTX A5000", "count": 1, "minCudaVersion": "12.4"})
-        self.assertEqual(body["mounts"], {"persistent": {"size": 80, "path": "/workspace"}})
+        self.assertEqual(body["mounts"], {"persistent": {"size": 100, "path": "/workspace"}})
         cmd = body["entrypoint"][2]
         self.assertIn("sleep 9000;", cmd)
         self.assertIn(f"for u in {self.fake.url}/pods/${{RUNPOD_POD_ID}} https://rest.runpod.io/v1/pods/", cmd)
