@@ -183,6 +183,10 @@ class Job:
 
         step("setup")
         t0 = time.time()
+        # Keep uv's wheel cache on the container disk: /workspace on Secure
+        # Cloud is network storage, fast for big files and slow for many
+        # small ones, and every venv install would write each file twice.
+        os.environ.setdefault("UV_CACHE_DIR", "/root/.cache/uv-avatar")
         rc = self.tee(["bash", "runpod/setup.sh", *cfg["setup_args"]], self.path("setup.log"))
         say(f"setup took {int(time.time() - t0)}s, exit {rc}")
         if rc != 0:

@@ -164,7 +164,10 @@ class Setup:
             "XDG_CACHE_HOME": r + "/.cache",
             "UV_PYTHON_INSTALL_DIR": r + "/.tools/python",
             "UV_PYTHON_BIN_DIR": r + "/.tools/bin",
-            "UV_CACHE_DIR": r + "/.tools/uv-cache",
+            # A caller may put uv's cache elsewhere: pod_job.py uses the
+            # container disk, because the network volume is slow with the
+            # tens of thousands of small files a wheel cache holds.
+            "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR") or r + "/.tools/uv-cache",
             "UV_LINK_MODE": "copy",
         })
         avatar_env.prepend_path(r + "/.tools/bin", r + "/.tools/ffmpeg")
@@ -240,7 +243,7 @@ class Setup:
         if self.dry_run:
             say(f"DRY-RUN install uv into {bindir} and Python 3.10 + 3.12 into {self.data / '.tools' / 'python'}")
             return
-        for d in (bindir, self.data / ".tools" / "python", self.data / ".tools" / "uv-cache"):
+        for d in (bindir, self.data / ".tools" / "python", Path(os.environ["UV_CACHE_DIR"])):
             d.mkdir(parents=True, exist_ok=True)
         if not os.access(bindir / "uv", os.X_OK):
             script = subprocess.run(["curl", "-LsSf", "https://astral.sh/uv/install.sh"],

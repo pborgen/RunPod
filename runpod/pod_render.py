@@ -79,7 +79,8 @@ LEGACY_GPUS = (
     "NVIDIA RTX A6000", "NVIDIA A40", "NVIDIA L4", "NVIDIA RTX 5000 Ada Generation",
     "NVIDIA L40", "NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation",
 )
-CONTAINER_GB = 30
+# Container disk: also holds uv's wheel cache during setup (about 15 GB).
+CONTAINER_GB = 60
 MIN_CUDA = "12.4"
 DEFAULT_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 
