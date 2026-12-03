@@ -29,6 +29,8 @@ SADTALKER = ("https://github.com/OpenTalker/SadTalker.git", "cd4c0465ae0b54a6f85
 LIVEPORTRAIT = ("https://github.com/KwaiVGI/LivePortrait.git", "9b294b3d0536135442ea73cb01e6cb3ca7029dd3")
 MUSETALK = ("https://github.com/TMElyralab/MuseTalk.git", "c7513c27150a86d8c11222a5058940269fd06196")
 ECHOMIMIC = ("https://github.com/antgroup/echomimic.git", "c32b3a557003f84ead1483a2d2386035685d984d")
+# 2026-11-15, "add: LongCat-Video-Avatar-1.6".
+LONGCAT = ("https://github.com/meituan-longcat/LongCat-Video.git", "58eb336edc5c8c63389838727e40b8c18434e54e")
 INSTALLER_REV = "1"
 
 PATCH_TORCHVISION = '''
@@ -117,9 +119,14 @@ def req_hash(path: Path) -> str:
 
 
 class Setup:
-    def __init__(self, dry_run: bool, skip_echomimic: bool) -> None:
+    def __init__(self, dry_run: bool, skip_echomimic: bool, skip_legacy: bool = False,
+                 skip_longcat: bool = False) -> None:
         self.dry_run = dry_run
         self.skip_echomimic = skip_echomimic
+        # Legacy: SadTalker, LivePortrait, MuseTalk and RealVisXL. The default
+        # render uses LongCat-Video-Avatar and Qwen3-TTS instead.
+        self.skip_legacy = skip_legacy
+        self.skip_longcat = skip_longcat
         # Weights, virtualenvs, and caches stay in this checkout. Clone the repo
         # onto the pod network volume so a stop keeps them.
         self.data = ROOT
@@ -391,6 +398,28 @@ class Setup:
                           ["torch==2.0.1", "torchvision==0.15.2", "torchaudio==2.0.2"],
                           "torch==2.0.1+cu118 mmcv==2.0.1 chumpy==0.70", before_reqs=extras)
 
+    @staticmethod
+    def install_flash_attn(py: str) -> None:
+        # flash-attn's setup.py downloads the matching prebuilt wheel (torch
+        # 2.6, cu12, cp310) from its GitHub release and only compiles if none
+        # matches. It needs torch importable, hence no build isolation.
+        if ok(py, "-c", "import flash_attn"):
+            say("flash-attn already installed")
+            return
+        sh("uv", "pip", "install", "--python", py, "ninja", "packaging", "psutil", "setuptools", "wheel")
+        env = dict(os.environ, MAX_JOBS=os.environ.get("MAX_JOBS", "8"))
+        sh("uv", "pip", "install", "--python", py, "--no-build-isolation", "flash-attn==2.7.4.post1", env=env)
+
+    def install_longcat(self) -> None:
+        self.install_venv("longcat-venv", "longcat cu124", "3.10", "cu124",
+                          ["torch==2.6.0", "torchvision==0.21.0", "torchaudio==2.6.0"],
+                          "torch==2.6.0+cu124 flash-attn==2.7.4.post1", before_reqs=self.install_flash_attn)
+
+    def install_qwen3_tts(self) -> None:
+        idx, ver = self.tts_index, self.tts_torch
+        self.install_venv("qwen3tts-venv", f"qwen3tts {idx} {ver}", "3.12", idx, [f"torch=={ver}"],
+                          f"torch=={ver}+{idx} qwen-tts")
+
     def install_echomimic(self) -> None:
         if self.skip_echomimic:
             say("skipping echomimic-venv")
@@ -420,7 +449,8 @@ class Setup:
             say("       On a RunPod pod, clone into /workspace so the next pod on this volume keeps the setup.")
         if os.path.isdir("/workspace"):
             free_gb = shutil.disk_usage("/workspace").free // (1024 ** 3)
-            say(f"free:  {free_gb} GB on /workspace (100 GB volume is a comfortable size)")
+            want = 100 if self.skip_longcat else 200
+            say(f"free:  {free_gb} GB on /workspace ({want} GB volume is a comfortable size)")
 
         say()
         say("system packages")
@@ -443,9 +473,16 @@ class Setup:
 
         say()
         say("third-party repos")
-        self.pin_repo(SADTALKER[0], "SadTalker", SADTALKER[1])
-        self.pin_repo(LIVEPORTRAIT[0], "LivePortrait", LIVEPORTRAIT[1])
-        self.pin_repo(MUSETALK[0], "MuseTalk", MUSETALK[1])
+        if self.skip_longcat:
+            say("skipping LongCat-Video clone")
+        else:
+            self.pin_repo(LONGCAT[0], "LongCat-Video", LONGCAT[1])
+        if self.skip_legacy:
+            say("skipping SadTalker, LivePortrait and MuseTalk clones")
+        else:
+            self.pin_repo(SADTALKER[0], "SadTalker", SADTALKER[1])
+            self.pin_repo(LIVEPORTRAIT[0], "LivePortrait", LIVEPORTRAIT[1])
+            self.pin_repo(MUSETALK[0], "MuseTalk", MUSETALK[1])
         if not self.skip_echomimic:
             self.pin_repo(ECHOMIMIC[0], "EchoMimic", ECHOMIMIC[1])
         else:
@@ -453,17 +490,25 @@ class Setup:
 
         say()
         say("virtualenvs")
+        # tts-venv (Kokoro) makes the voice reference Qwen3-TTS clones;
+        # lp-venv also runs matte.py for the transparent background.
         self.install_tts()
-        self.install_sadtalker()
         self.install_lp()
-        self.install_imggen()
-        self.install_musetalk()
+        if not self.skip_longcat:
+            self.install_qwen3_tts()
+            self.install_longcat()
+        if self.skip_legacy:
+            say("skipping sadtalker-venv, imggen-venv and musetalk-venv")
+        else:
+            self.install_sadtalker()
+            self.install_imggen()
+            self.install_musetalk()
         self.install_echomimic()
 
         say()
         say("weights")
         try:
-            download_weights.download(self.dry_run, self.skip_echomimic)
+            download_weights.download(self.dry_run, self.skip_echomimic, self.skip_legacy, self.skip_longcat)
         except download_weights.DownloadError as exc:
             raise SetupError(str(exc)) from None
 
@@ -475,10 +520,14 @@ class Setup:
         say()
         say("import check")
         self.smoke("tts-venv", "import kokoro, soundfile")
-        self.smoke("sadtalker-venv", "import cv2")
         self.smoke("lp-venv", "import cv2")
-        self.smoke("imggen-venv", "import diffusers, PIL")
-        self.smoke("musetalk-venv", "import cv2, mmcv")
+        if not self.skip_longcat:
+            self.smoke("qwen3tts-venv", "import qwen_tts, soundfile")
+            self.smoke("longcat-venv", "import flash_attn, librosa, cv2, diffusers")
+        if not self.skip_legacy:
+            self.smoke("sadtalker-venv", "import cv2")
+            self.smoke("imggen-venv", "import diffusers, PIL")
+            self.smoke("musetalk-venv", "import cv2, mmcv")
         if not self.skip_echomimic:
             self.smoke("echomimic-venv", "import cv2, diffusers")
 
@@ -494,22 +543,30 @@ Re-running bash runpod/setup.sh skips steps that are already done.""")
 
 
 HELP = """\
-Usage: bash runpod/setup.sh [--dry-run] [--skip-echomimic]
+Usage: bash runpod/setup.sh [--dry-run] [--skip-echomimic] [--skip-legacy] [--skip-longcat]
 
 Clone this repo into /workspace first. Setup is safe to re-run: finished
 clones, virtualenvs, and weight files are skipped.
 
 --skip-echomimic   skip the optional EchoMimic venv and its weights
+--skip-legacy      skip SadTalker, LivePortrait, MuseTalk and RealVisXL
+                   (the old pipeline; the default render does not use them)
+--skip-longcat     skip LongCat-Video-Avatar and Qwen3-TTS (about 110 GB;
+                   for --motion musetalk/natural/still with --tts kokoro)
 """
 
 
 def main(argv: list[str]) -> int:
-    dry_run = skip_echomimic = False
+    dry_run = skip_echomimic = skip_legacy = skip_longcat = False
     for arg in argv:
         if arg == "--dry-run":
             dry_run = True
         elif arg == "--skip-echomimic":
             skip_echomimic = True
+        elif arg == "--skip-legacy":
+            skip_legacy = True
+        elif arg == "--skip-longcat":
+            skip_longcat = True
         elif arg in ("--help", "-h"):
             print(HELP, end="")
             return 0
@@ -517,7 +574,11 @@ def main(argv: list[str]) -> int:
             print(f"error: unknown option {arg}", file=sys.stderr)
             return 1
     try:
-        Setup(dry_run, skip_echomimic).run()
+        if skip_legacy and skip_longcat:
+            print("error: --skip-legacy and --skip-longcat together leave nothing to render with",
+                  file=sys.stderr)
+            return 1
+        Setup(dry_run, skip_echomimic, skip_legacy, skip_longcat).run()
     except SetupError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

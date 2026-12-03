@@ -58,3 +58,7 @@ Thumbs.db
 
 # pod_render.py launcher logs and downloads
 test-output/
+
+# LongCat-Video clone and the cached voice-clone reference clips
+LongCat-Video/
+voices/ref_*.wav

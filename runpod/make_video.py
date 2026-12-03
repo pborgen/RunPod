@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Transcript -> talking-head video.
 
-Defaults: Sam (persona/face.png), voice persona_c, MuseTalk, liveliness 1.3,
-512px, transparent background (mp4 + VP9 webm + ProRes 4444 mov).
+Defaults: Sam (persona/face.png), Qwen3-TTS cloning the Kokoro persona_c
+voice, LongCat-Video-Avatar 1.6 at 720p, 512px output, transparent background
+(mp4 + VP9 webm + ProRes 4444 mov). The older SadTalker/LivePortrait/MuseTalk
+stack is still there: --motion musetalk|natural|still with --tts kokoro.
 
 Run as ./make_video.sh (repo root) or python3 runpod/make_video.py.
 Stdlib only; each stage runs in its own virtualenv.
@@ -11,6 +13,8 @@ Stdlib only; each stage runs in its own virtualenv.
 from __future__ import annotations
 
 import fnmatch
+import json
+import math
 import os
 import re
 import secrets
@@ -18,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,14 +33,21 @@ ROOT = avatar_env.ROOT
 USAGE = """\
 Usage: ./make_video.sh TRANSCRIPT [OUTPUT] [options]
 
-Defaults: voice persona_c, motion musetalk,
-liveliness 1.3, output size 512, background transparent (mp4 + webm + mov).
+Defaults: tts qwen3 (cloning Kokoro persona_c), motion longcat at 720p,
+output size 512, background transparent (mp4 + webm + mov).
 
 Options (PowerShell names work too, for example --Voice or -Voice):
   --face PATH              source still (default: persona/face.png, Sam)
-  --voice SPEC             Kokoro id, voices/*.pt name, blend, or .pt path
-  --speed N                default 1.0
-  --motion MODE            musetalk (default), natural, or still
+  --tts ENGINE             qwen3 (default) or kokoro
+  --voice SPEC             Kokoro id, voices/*.pt name, blend, or .pt path.
+                           With qwen3 this is the voice it clones, unless
+                           --voice-ref is given.
+  --voice-ref WAV          qwen3: clone this recording instead (5-15 s, clean)
+  --voice-ref-text TEXT    qwen3: exact words spoken in --voice-ref
+  --speed N                Kokoro speed, default 1.0
+  --motion MODE            longcat (default), musetalk, natural, or still
+  --resolution R           longcat: 720p (default) or 480p
+  --prompt TEXT            longcat: scene description it is conditioned on
   --pose-style N           SadTalker pose style 0-45 (default 0)
   --expression-scale N     SadTalker expression scale (default 1.0)
   --liveliness N           LivePortrait multiplier (default 1.3)
@@ -55,6 +67,13 @@ Options (PowerShell names work too, for example --Voice or -Voice):
 VALUE_FLAGS = {
     "--face": ("face", False),
     "--voice": ("voice", False),
+    "--tts": ("tts", True),
+    "--voice-ref": ("voice_ref", False),
+    "--voiceref": ("voice_ref", False),
+    "--voice-ref-text": ("voice_ref_text", False),
+    "--voicereftext": ("voice_ref_text", False),
+    "--resolution": ("resolution", True),
+    "--prompt": ("prompt", False),
     "--speed": ("speed", False),
     "--motion": ("motion", True),
     "--pose-style": ("pose_style", False),
@@ -81,7 +100,18 @@ FLAG_NAMES = {
     "--mouthmargin": "--mouth-margin",
     "--outputsize": "--output-size",
     "--mattemodel": "--matte-model",
+    "--voiceref": "--voice-ref",
+    "--voicereftext": "--voice-ref-text",
 }
+
+# What Kokoro says to make the reference clip Qwen3-TTS clones (about 10 s).
+REF_TEXT = ("Hi there, thanks for stopping by. Today I want to walk you through something "
+            "simple, practical, and genuinely useful, one clear step at a time.")
+DEFAULT_PROMPT = ("A person speaks directly to the camera with natural facial expressions, subtle head "
+                  "movement and blinking. Head and shoulders framing, steady camera, plain background.")
+# LongCat-Video-Avatar: 93 frames for the first segment, 80 more per
+# continuation segment, at 25 fps.
+LC_FPS, LC_FIRST, LC_NEXT = 25, 93, 80
 
 NUMBER = re.compile(r"[0-9]+([.][0-9]+)?")
 INTEGER = re.compile(r"[0-9]+")
@@ -93,8 +123,13 @@ class Options:
         self.output = ""
         self.face = ""
         self.voice = "persona_c"
+        self.tts = "qwen3"
+        self.voice_ref = ""
+        self.voice_ref_text = ""
         self.speed = "1.0"
-        self.motion = "musetalk"
+        self.motion = "longcat"
+        self.resolution = "720p"
+        self.prompt = DEFAULT_PROMPT
         self.pose_style = "0"
         self.expression_scale = "1.0"
         self.no_enhance = False
@@ -198,8 +233,22 @@ def validate(opts: Options) -> None:
         opts.output = str(ROOT / "output" / f"{stem}.mp4")
     opts.output = os.path.realpath(opts.output)
 
-    if opts.motion not in ("musetalk", "natural", "still"):
-        fail("--motion must be musetalk, natural, or still")
+    if opts.motion not in ("longcat", "musetalk", "natural", "still"):
+        fail("--motion must be longcat, musetalk, natural, or still")
+    if opts.tts not in ("qwen3", "kokoro"):
+        fail("--tts must be qwen3 or kokoro")
+    if opts.resolution not in ("480p", "720p"):
+        fail("--resolution must be 480p or 720p")
+    if opts.voice_ref:
+        if opts.tts != "qwen3":
+            fail("--voice-ref needs --tts qwen3")
+        if not os.path.isfile(opts.voice_ref):
+            fail(f"voice reference not found: {opts.voice_ref}")
+        if not opts.voice_ref_text.strip():
+            fail("--voice-ref needs --voice-ref-text with the exact words spoken in it")
+        opts.voice_ref = os.path.realpath(opts.voice_ref)
+    if not opts.prompt.strip():
+        fail("--prompt must not be empty")
     if opts.background not in ("transparent", "green", "none"):
         fail("--background must be transparent, green, or none")
     if opts.alpha not in ("none", "webm", "mov", "both"):
@@ -244,6 +293,7 @@ class Job:
                 f"transcript={opts.transcript}\n"
                 f"output={opts.output}\n"
                 f"face={opts.face}\n"
+                f"tts={opts.tts}\n"
                 f"voice={opts.voice}\n"
                 f"motion={opts.motion}\n",
                 encoding="utf-8",
@@ -310,15 +360,91 @@ def first_named(folder: Path, name: str) -> str:
     return ""
 
 
+def wav_seconds(path: str) -> float:
+    with wave.open(path, "rb") as w:
+        return w.getnframes() / float(w.getframerate())
+
+
+def longcat_segments(seconds: float) -> int:
+    """Segments needed so the generated video covers the whole clip."""
+    frames = math.ceil(seconds * LC_FPS)
+    if frames <= LC_FIRST:
+        return 1
+    return 1 + math.ceil((frames - LC_FIRST) / LC_NEXT)
+
+
+def speech(opts: Options, job: Job, wav: str) -> None:
+    if opts.tts == "kokoro":
+        print(f"[1/3] TTS (Kokoro, voice {opts.voice})...")
+        job.run([job.require_py("tts-venv"), ROOT / "tts.py", opts.transcript, wav,
+                 "--voice", opts.voice, "--speed", opts.speed])
+        return
+    if opts.voice_ref:
+        ref, ref_text = opts.voice_ref, opts.voice_ref_text
+        print(f"[1/3] TTS (Qwen3-TTS 1.7B, cloning {os.path.basename(ref)})...")
+    else:
+        # Kokoro says a fixed line in the chosen voice once; Qwen3 clones it.
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", opts.voice)
+        ref, ref_text = str(ROOT / "voices" / f"ref_{safe}_{opts.speed}.wav"), REF_TEXT
+        print(f"[1/3] TTS (Qwen3-TTS 1.7B, cloning Kokoro {opts.voice})...")
+        if job.dry_run or not os.path.isfile(ref):
+            if not job.dry_run:
+                os.makedirs(os.path.dirname(ref), exist_ok=True)
+            job.run([job.require_py("tts-venv"), ROOT / "tts.py", REF_TEXT, ref, "--text",
+                     "--voice", opts.voice, "--speed", opts.speed])
+    job.run([job.require_py("qwen3tts-venv"), ROOT / "qwen_tts_clone.py", opts.transcript, wav,
+             "--ref-audio", ref, "--ref-text", ref_text])
+
+
+def longcat(opts: Options, job: Job, wav: str) -> str:
+    """Face still + speech -> talking video (with audio) via LongCat-Video-Avatar 1.6."""
+    jd = job.dir
+    if job.dry_run:
+        segments = "AUTO"
+    else:
+        segments = str(longcat_segments(wav_seconds(wav)))
+    print(f"[2/3] Talking head (LongCat-Video-Avatar 1.6, {opts.resolution}, {segments} segment(s))...")
+    spec = {"prompt": opts.prompt, "cond_image": opts.face, "cond_audio": {"person1": wav}}
+    spec_path = jd / "longcat.json"
+    if job.dry_run:
+        print(f"DRY-RUN write {spec_path} ({json.dumps(spec)})")
+    else:
+        spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    ckpt = ROOT / "models" / "longcat" / "LongCat-Video-Avatar-1.6"
+    py = job.require_py("longcat-venv")
+    # Single GPU. Settings from the 1.6 model card: distilled 8 steps that
+    # mix the two LoRAs (mix_steps 4, mix_alpha 1.0).
+    job.run([
+        os.path.join(os.path.dirname(py), "torchrun"), "--standalone", "--nproc_per_node=1",
+        "run_demo_avatar_single_audio_to_video.py",
+        "--context_parallel_size=1",
+        f"--checkpoint_dir={ckpt}",
+        "--stage_1=ai2v",
+        f"--input_json={spec_path}",
+        f"--output_dir={jd / 'lc'}",
+        "--model_type", "avatar-v1.6",
+        "--use_distill", "--mix_steps=4", "--mix_alpha=1.0",
+        f"--resolution={opts.resolution}",
+        f"--num_segments={segments}",
+        "--ref_img_index=10", "--mask_frame_range=0",
+    ], cwd=ROOT / "LongCat-Video")
+    if job.dry_run:
+        return str(jd / "lc" / "video.mp4")
+    vid = newest_mp4(jd / "lc")
+    if not vid:
+        fail(f"LongCat-Video-Avatar produced no video. See {job.log}")
+    return vid
+
+
 def render(opts: Options, job: Job, ff: str) -> None:
     jd = job.dir
     started = time.time()
-    print(f"[1/3] TTS (Kokoro, voice {opts.voice})...")
     wav = str(jd / "speech.wav")
-    job.run([job.require_py("tts-venv"), ROOT / "tts.py", opts.transcript, wav,
-             "--voice", opts.voice, "--speed", opts.speed])
+    speech(opts, job, wav)
 
-    if opts.motion == "still":
+    if opts.motion == "longcat":
+        vid = longcat(opts, job, wav)
+    elif opts.motion == "still":
         print("[2/3] Talking head (SadTalker, still)...")
         still_args = [
             job.require_py("sadtalker-venv"), "inference.py",
@@ -460,7 +586,7 @@ def main(argv: list[str]) -> int:
         avatar_env.prepend_path(os.path.dirname(ff))
 
     job = Job(opts)
-    for key in ("face", "voice", "motion", "liveliness", "output_size", "background", "alpha",
+    for key in ("face", "tts", "voice", "voice_ref", "motion", "resolution", "liveliness", "output_size", "background", "alpha",
                 "size", "pose_style", "expression_scale", "mouth_margin", "matte_model", "speed"):
         print(f"{key}={getattr(opts, key)}")
     print(f"no_enhance={int(opts.no_enhance)}")

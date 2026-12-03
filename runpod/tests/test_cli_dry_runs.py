@@ -44,6 +44,43 @@ class MakeVideoTest(unittest.TestCase):
         rc, out = self.mv(str(self.transcript), "--dry-run")
         self.assertEqual(rc, 0, out)
         job = ROOT / "work" / "DRYRUN"
+        ref = ROOT / "voices" / "ref_persona_c_1.0.wav"
+        for expected in (
+            "tts=qwen3", "voice=persona_c", "motion=longcat", "resolution=720p", "alpha=both",
+            f"{ROOT}/tts-venv/bin/python {ROOT}/tts.py 'Hi there, thanks for stopping by.",
+            f"{ref} --text --voice persona_c --speed 1.0",
+            f"DRY-RUN {ROOT}/qwen3tts-venv/bin/python {ROOT}/qwen_tts_clone.py {self.transcript} "
+            f"{job}/speech.wav --ref-audio {ref} --ref-text 'Hi there,",
+            f"DRY-RUN cd {ROOT}/LongCat-Video",
+            f"DRY-RUN {ROOT}/longcat-venv/bin/torchrun --standalone --nproc_per_node=1 "
+            "run_demo_avatar_single_audio_to_video.py --context_parallel_size=1 "
+            f"--checkpoint_dir={ROOT}/models/longcat/LongCat-Video-Avatar-1.6 --stage_1=ai2v "
+            f"--input_json={job}/longcat.json --output_dir={job}/lc --model_type avatar-v1.6 "
+            "--use_distill --mix_steps=4 --mix_alpha=1.0 --resolution=720p --num_segments=AUTO",
+            f'"cond_image": "{ROOT}/persona/face.png", "cond_audio": {{"person1": "{job}/speech.wav"}}',
+            "scale=-2:512:flags=lanczos",
+            f"--alpha {ROOT}/output/hello.mov --alpha {ROOT}/output/hello.webm",
+            f"OUTPUT={ROOT}/output/hello.mp4",
+        ):
+            self.assertIn(expected, out)
+        self.assertNotIn("SadTalker", out)
+        self.assertNotIn("MuseTalk", out)
+        self.assertFalse(job.exists())
+
+    def test_voice_ref_skips_kokoro(self) -> None:
+        ref = self.tmp / "me.wav"
+        ref.write_bytes(b"RIFF")
+        rc, out = self.mv(str(self.transcript), "--dry-run", "--voice-ref", str(ref),
+                          "--voice-ref-text", "Hello there.", "--resolution", "480p")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("tts.py", out)
+        self.assertIn(f"--ref-audio {ref} --ref-text 'Hello there.'", out)
+        self.assertIn("--resolution=480p", out)
+
+    def test_legacy_plan(self) -> None:
+        rc, out = self.mv(str(self.transcript), "--dry-run", "--motion", "musetalk", "--tts", "kokoro")
+        self.assertEqual(rc, 0, out)
+        job = ROOT / "work" / "DRYRUN"
         for expected in (
             "voice=persona_c", "motion=musetalk", "liveliness=1.3", "alpha=both", "no_enhance=0",
             f"DRY-RUN {ROOT}/tts-venv/bin/python {ROOT}/tts.py {self.transcript} {job}/speech.wav "
@@ -63,7 +100,7 @@ class MakeVideoTest(unittest.TestCase):
 
     def test_powershell_names_and_still_mode(self) -> None:
         out_file = self.tmp / "o" / "x.mp4"
-        rc, out = self.mv(str(self.transcript), str(out_file), "--dry-run", "-Motion", "Still",
+        rc, out = self.mv(str(self.transcript), str(out_file), "--dry-run", "-Motion", "Still", "-Tts", "Kokoro",
                           "--NoEnhance", "-Voice", "am_puck:0.6,am_liam:0.4", "--background", "none")
         self.assertEqual(rc, 0, out)
         self.assertIn("--still --preprocess full", out)
@@ -76,7 +113,11 @@ class MakeVideoTest(unittest.TestCase):
     def test_errors(self) -> None:
         t = str(self.transcript)
         for args, msg in (
-            ([t, "--motion", "dance"], "error: --motion must be musetalk, natural, or still"),
+            ([t, "--motion", "dance"], "error: --motion must be longcat, musetalk, natural, or still"),
+            ([t, "--tts", "espeak"], "error: --tts must be qwen3 or kokoro"),
+            ([t, "--resolution", "1080p"], "error: --resolution must be 480p or 720p"),
+            ([t, "--voice-ref", "/nope.wav"], "error: voice reference not found: /nope.wav"),
+            ([t, "--voice-ref", t], "error: --voice-ref needs --voice-ref-text"),
             ([t, "--pose-style", "46"], "error: --pose-style must be an integer from 0 to 45"),
             ([t, "--speed", "fast"], "error: --speed must be a number, got fast"),
             ([t, "--output-size", "0"], "error: --output-size must be a positive integer"),
@@ -105,8 +146,32 @@ class MakeVideoTest(unittest.TestCase):
 
 
 class OtherDryRunsTest(unittest.TestCase):
+    def test_setup_dry_run_default(self) -> None:
+        rc, out = run("bash", "runpod/setup.sh", "--dry-run", "--skip-echomimic", "--skip-legacy")
+        self.assertEqual(rc, 0, out)
+        for expected in (
+            "DRY-RUN clone https://github.com/meituan-longcat/LongCat-Video.git",
+            "skipping SadTalker, LivePortrait and MuseTalk clones",
+            "DRY-RUN venv longcat-venv python 3.10 torch==2.6.0+cu124 flash-attn==2.7.4.post1",
+            "DRY-RUN venv qwen3tts-venv python 3.12",
+            "DRY-RUN venv lp-venv python 3.10",
+            "DRY-RUN hf meituan-longcat/LongCat-Video-Avatar-1.6",
+            "--ignore 'base_model_int8/*'",
+            "--ignore 'dit/*'",
+            "DRY-RUN hf Qwen/Qwen3-TTS-12Hz-1.7B-Base --to-cache",
+            "rvm_resnet50_fp32.torchscript",
+        ):
+            self.assertIn(expected, out)
+        self.assertNotIn("DRY-RUN venv musetalk-venv", out)
+        self.assertNotIn("DRY-RUN hf SG161222/RealVisXL", out)
+
+    def test_setup_refuses_skipping_both(self) -> None:
+        rc, out = run("bash", "runpod/setup.sh", "--dry-run", "--skip-legacy", "--skip-longcat")
+        self.assertEqual(rc, 1)
+        self.assertIn("leave nothing to render with", out)
+
     def test_setup_dry_run(self) -> None:
-        rc, out = run("bash", "runpod/setup.sh", "--dry-run", "--skip-echomimic")
+        rc, out = run("bash", "runpod/setup.sh", "--dry-run", "--skip-echomimic", "--skip-longcat")
         self.assertEqual(rc, 0, out)
         for expected in (
             "DRY-RUN venv tts-venv python 3.12",

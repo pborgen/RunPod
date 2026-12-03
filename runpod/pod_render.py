@@ -61,9 +61,17 @@ REPO_URL = "https://github.com/pborgen/runpod.git"
 REMOTE_DIR = "/workspace/RunPod"
 JOB_DIR = "/workspace/job"
 
-# GPUs the pipeline is known to run on: 16 GB+ Ampere/Ada cards that the
-# pinned torch builds support. The cheapest one with stock right now wins.
-ALLOWED_GPUS = (
+# The default render (LongCat-Video-Avatar 1.6 at full precision) wants an
+# 80 GB+ Ampere or Hopper card: its pinned torch 2.6 + cu124 has no Blackwell
+# support, so the RTX PRO 6000 is left out. The cheapest one with stock wins.
+LONGCAT_GPUS = (
+    "NVIDIA A100 80GB PCIe", "NVIDIA A100-SXM4-80GB",
+    "NVIDIA H100 PCIe", "NVIDIA H100 80GB HBM3", "NVIDIA H100 NVL",
+    "NVIDIA H200", "NVIDIA H200 NVL",
+)
+# --legacy (SadTalker/LivePortrait/MuseTalk): 16 GB+ Ampere/Ada cards that the
+# pinned torch builds support.
+LEGACY_GPUS = (
     "NVIDIA RTX A4000", "NVIDIA RTX A4500", "NVIDIA RTX A5000",
     "NVIDIA RTX 2000 Ada Generation", "NVIDIA RTX 4000 Ada Generation",
     "NVIDIA GeForce RTX 3090", "NVIDIA GeForce RTX 3090 Ti",
@@ -96,18 +104,22 @@ Options:
   --transcript PATH      local transcript to render
                          (default: the repo's transcripts/sample.txt)
   --gpu NAME             GPU type id, repeatable, tried in the order given.
-                         Default: every allowed GPU with stock, cheapest first.
+                         Default: every allowed GPU with stock, cheapest first
+                         (80 GB A100/H100/H200; 16 GB+ cards with --legacy).
   --cloud TYPE           COMMUNITY, SECURE or ANY (default ANY, by price)
-  --max-price USD        skip GPUs above this hourly price (default 0.60)
+  --max-price USD        skip GPUs above this hourly price (default 3.50; 0.60 with --legacy)
   --max-minutes N        hard limit; the pod deletes itself after this
-                         (default 150; first setup downloads tens of GB)
+                         (default 180, 150 with --legacy; setup downloads ~110 GB)
   --branch NAME          branch of this repo to clone on the pod (default main)
   --out-dir DIR          local folder for the launcher log
                          (default: ./test-output/<timestamp>)
   --download             also copy the rendered video from S3 to --out-dir
-  --volume-gb N          pod volume at /workspace (default 100; setup alone needs ~81 GB)
+  --volume-gb N          pod volume at /workspace (default 200; 100 with --legacy)
   --image NAME           container image (default: a RunPod PyTorch image)
   --with-echomimic       also install EchoMimic (about 12 GB more)
+  --legacy               the older pipeline: Kokoro voice, SadTalker + LivePortrait
+                         + MuseTalk, on cheap 16 GB+ GPUs. The default is
+                         Qwen3-TTS + LongCat-Video-Avatar 1.6 on an 80 GB GPU.
   --keep                 on success, leave the pod up for poking around.
                          The --max-minutes watchdog still deletes it.
   --cleanup              terminate every avatar-job-* / avatar-test-* pod and exit
@@ -166,20 +178,21 @@ class Options:
         self.s3 = os.environ.get("AVATAR_S3_URI", "")
         self.gpus: list[str] = []
         self.cloud = "ANY"
-        self.max_price = "0.60"
-        self.max_minutes = "150"
+        self.max_price = "3.50"
+        self.max_minutes = "180"
         self.transcript = ""
         self.branch = "main"
         self.out_dir = ""
         self.download = False
-        self.volume_gb = "100"
+        self.volume_gb = "200"
         self.image = DEFAULT_IMAGE
-        self.setup_args = ["--skip-echomimic"]
+        self.setup_args = ["--skip-echomimic", "--skip-legacy"]
         self.render_args: list[str] = []
         self.keep = False
         self.cleanup = False
         self.dry_run = False
         self.smoke = False
+        self.legacy = False
 
 
 def parse_args(argv: list[str]) -> Options:
@@ -208,7 +221,9 @@ def parse_args(argv: list[str]) -> Options:
         if arg == "--download":
             o.download = True
         elif arg == "--with-echomimic":
-            o.setup_args = []
+            o.setup_args = [a for a in o.setup_args if a != "--skip-echomimic"]
+        elif arg == "--legacy":
+            o.legacy = True
         elif arg == "--keep":
             o.keep = True
         elif arg == "--cleanup":
@@ -227,6 +242,14 @@ def parse_args(argv: list[str]) -> Options:
             eprint(USAGE.rstrip("\n"))
             raise Die(f"unknown option {arg}")
         i += 1
+    if o.legacy and not o.smoke:
+        # The 2023-24 stack: small GPUs, no LongCat or Qwen3 downloads.
+        o.setup_args = [a for a in o.setup_args if a != "--skip-legacy"] + ["--skip-longcat"]
+        o.render_args = ["--motion", "musetalk", "--tts", "kokoro"] + o.render_args
+        for flag, attr, value in (("--max-price", "max_price", "0.60"), ("--max-minutes", "max_minutes", "150"),
+                                  ("--volume-gb", "volume_gb", "100")):
+            if flag not in given:
+                setattr(o, attr, value)
     if o.smoke:
         # Nothing heavy is installed, so a short fuse and a small volume do.
         if "--max-minutes" not in given:
@@ -492,7 +515,8 @@ def gpu_candidates(api: RunPodApi, o: Options) -> list[tuple[str, str, object]]:
         max_price = float(o.max_price)
         picked = [
             r for r in rows
-            if priced(r) and r["avail"] != "NONE" and r["price"] <= max_price and r["id"] in ALLOWED_GPUS
+            if priced(r) and r["avail"] != "NONE" and r["price"] <= max_price
+            and r["id"] in (LEGACY_GPUS if o.legacy else LONGCAT_GPUS)
         ]
         picked.sort(key=lambda r: r["price"])
     return [(r["cloud"], r["id"], r["price"]) for r in picked]

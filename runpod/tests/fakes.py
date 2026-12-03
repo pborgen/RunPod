@@ -30,6 +30,14 @@ CATALOG = {
          "price": {"community": 0.16, "secure": 0.27}},
         {"id": "NVIDIA L4", "availability": "MEDIUM", "community": False, "secure": True,
          "price": {"community": None, "secure": 0.43}},
+        {"id": "NVIDIA A100 80GB PCIe", "availability": "LOW", "community": True, "secure": True,
+         "price": {"community": 1.19, "secure": 2.09}},
+        {"id": "NVIDIA H100 80GB HBM3", "availability": "HIGH", "community": True, "secure": True,
+         "price": {"community": 1.99, "secure": 2.99}},
+        {"id": "NVIDIA H200", "availability": "HIGH", "community": True, "secure": True,
+         "price": {"community": 3.59, "secure": 5.29}},
+        {"id": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "availability": "HIGH", "community": True,
+         "secure": True, "price": {"community": 1.69, "secure": 2.69}},
     ],
 }
 

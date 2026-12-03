@@ -3,7 +3,8 @@
 
 Called by setup_pod.py. Re-running skips files that are already in place.
 Standalone: python3 runpod/download_weights.py [--dry-run] [--skip-echomimic]
-(DRY_RUN=1 / SKIP_ECHOMIMIC=1 in the environment work too.)
+                [--skip-legacy] [--skip-longcat]
+(DRY_RUN=1 / SKIP_ECHOMIMIC=1 / SKIP_LEGACY=1 / SKIP_LONGCAT=1 work too.)
 """
 
 from __future__ import annotations
@@ -20,6 +21,18 @@ import avatar_env  # noqa: E402
 
 ROOT = avatar_env.ROOT
 MIB = 1024 * 1024
+
+# LongCat-Video-Avatar 1.6 needs its own repo plus the text encoder,
+# tokenizer and VAE from the base LongCat-Video repo, which the inference
+# script loads from <checkpoint_dir>/../LongCat-Video.
+LONGCAT_AVATAR_REPO = "meituan-longcat/LongCat-Video-Avatar-1.6"
+LONGCAT_BASE_REPO = "meituan-longcat/LongCat-Video"
+QWEN3_TTS_REPO = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+QWEN3_TTS_TOKENIZER = "Qwen/Qwen3-TTS-Tokenizer-12Hz"
+
+
+def longcat_dir(data: Path) -> Path:
+    return data / "models" / "longcat"
 
 
 class DownloadError(Exception):
@@ -38,10 +51,13 @@ def any_file_over(folder: Path, size: int, pattern: str = "*") -> bool:
 
 
 class Downloader:
-    def __init__(self, data: Path, dry_run: bool, skip_echomimic: bool) -> None:
+    def __init__(self, data: Path, dry_run: bool, skip_echomimic: bool,
+                 skip_legacy: bool = False, skip_longcat: bool = False) -> None:
         self.data = data
         self.dry_run = dry_run
         self.skip_echomimic = skip_echomimic
+        self.skip_legacy = skip_legacy
+        self.skip_longcat = skip_longcat
 
     def fetch(self, url: str, dest: Path, minimum: int) -> None:
         if have_file(dest, minimum):
@@ -86,7 +102,87 @@ class Downloader:
         fetch = self.fetch
 
         print(f"downloading weights into {self.data}", flush=True)
+        if self.skip_legacy:
+            print("skipping SadTalker, LivePortrait, MuseTalk and RealVisXL weights", flush=True)
+        else:
+            self.legacy(st, lp, mt, models)
+        if self.skip_longcat:
+            print("skipping LongCat-Video-Avatar and Qwen3-TTS weights", flush=True)
+        else:
+            self.longcat()
+            self.qwen3_tts()
 
+        # RobustVideoMatting, used by matte.py.
+        rvm = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0"
+        fetch(f"{rvm}/rvm_resnet50_fp32.torchscript", models / "rvm_resnet50_fp32.torchscript", 1000000)
+        fetch(f"{rvm}/rvm_mobilenetv3_fp32.torchscript", models / "rvm_mobilenetv3_fp32.torchscript", 1000000)
+
+        # Kokoro-82M: the voice, and the reference clip Qwen3-TTS clones.
+        hf_home = Path(os.environ["HF_HOME"])
+        if (hf_home / "hub" / "models--hexgrad--Kokoro-82M").is_dir():
+            print("ok Kokoro-82M cache", flush=True)
+        else:
+            self.hf("hexgrad/Kokoro-82M", "--to-cache")
+
+        # EchoMimic accelerated weights. Optional experiment; not used by make_video.
+        if self.skip_echomimic:
+            print("skipping EchoMimic weights", flush=True)
+        else:
+            pw = em / "pretrained_weights"
+            if (
+                have_file(pw / "denoising_unet_acc.pth", 20000000)
+                and have_file(pw / "reference_unet.pth", 20000000)
+                and have_file(pw / "face_locator.pth", 100000)
+                and have_file(pw / "motion_module_acc.pth", 20000000)
+                and have_file(pw / "audio_processor" / "whisper_tiny.pt", 1000000)
+                and have_file(pw / "sd-vae-ft-mse" / "config.json", 100)
+                and have_file(pw / "sd-image-variations-diffusers" / "model_index.json", 100)
+            ):
+                print("ok EchoMimic pretrained_weights", flush=True)
+            else:
+                self.hf("BadToBest/EchoMimic", str(pw),
+                        "denoising_unet_acc.pth", "reference_unet.pth", "face_locator.pth",
+                        "motion_module_acc.pth", "audio_processor/whisper_tiny.pt",
+                        "sd-vae-ft-mse/*", "sd-image-variations-diffusers/*")
+
+        print("weights step done", flush=True)
+
+    def longcat(self) -> None:
+        root = longcat_dir(self.data)
+        avatar = root / "LongCat-Video-Avatar-1.6"
+        base = root / "LongCat-Video"
+        if (
+            any_file_over(avatar / "base_model", 100 * MIB)
+            and any_file_over(avatar / "loraA", MIB)
+            and any_file_over(avatar / "loraB", MIB)
+            and any_file_over(avatar / "whisper-large-v3", 100 * MIB)
+            and any_file_over(avatar / "vocal_separator", MIB)
+        ):
+            print("ok LongCat-Video-Avatar-1.6", flush=True)
+        else:
+            # Full-precision DiT only: skip the INT8 copy and the demo assets.
+            self.hf(LONGCAT_AVATAR_REPO, str(avatar), "--ignore", "base_model_int8/*", "--ignore", "assets/*")
+        if (
+            any_file_over(base / "text_encoder", 100 * MIB)
+            and any_file_over(base / "vae", 100 * MIB)
+            and (base / "tokenizer").is_dir()
+        ):
+            print("ok LongCat-Video text encoder, tokenizer and VAE", flush=True)
+        else:
+            # The avatar model brings its own DiT; skip the base one (about 54 GB).
+            self.hf(LONGCAT_BASE_REPO, str(base), "tokenizer/*", "text_encoder/*", "vae/*", "*.json",
+                    "--ignore", "dit/*", "--ignore", "lora/*")
+
+    def qwen3_tts(self) -> None:
+        hub = Path(os.environ["HF_HOME"]) / "hub"
+        for repo in (QWEN3_TTS_REPO, QWEN3_TTS_TOKENIZER):
+            if (hub / ("models--" + repo.replace("/", "--"))).is_dir():
+                print(f"ok {repo} cache", flush=True)
+            else:
+                self.hf(repo, "--to-cache")
+
+    def legacy(self, st: Path, lp: Path, mt: Path, models: Path) -> None:
+        fetch = self.fetch
         # SadTalker checkpoints and GFPGAN.
         rel = "https://github.com/OpenTalker/SadTalker/releases/download/v0.0.2-rc"
         ck = st / "checkpoints"
@@ -144,66 +240,35 @@ class Downloader:
             self.hf("ManyOtherFunctions/face-parse-bisent", str(mm / "face-parse-bisent"),
                     "79999_iter.pth", "resnet18-5c106cde.pth")
 
-        # RobustVideoMatting, used by matte.py.
-        rvm = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0"
-        fetch(f"{rvm}/rvm_resnet50_fp32.torchscript", models / "rvm_resnet50_fp32.torchscript", 1000000)
-        fetch(f"{rvm}/rvm_mobilenetv3_fp32.torchscript", models / "rvm_mobilenetv3_fp32.torchscript", 1000000)
-
-        # RealVisXL V5 fp16 (face generation) and Kokoro-82M (first TTS run would fetch this anyway).
+        # RealVisXL V5 fp16, used only by gen_faces.py to make new face stills.
         rv = models / "RealVisXL_V5.0"
         if (rv / "model_index.json").is_file() and any_file_over(rv, 20 * MIB, "*fp16.safetensors"):
             print("ok RealVisXL_V5.0", flush=True)
         else:
             self.hf("SG161222/RealVisXL_V5.0", str(rv), "*.json", "*.txt", "*fp16.safetensors")
-        hf_home = Path(os.environ["HF_HOME"])
-        if (hf_home / "hub" / "models--hexgrad--Kokoro-82M").is_dir():
-            print("ok Kokoro-82M cache", flush=True)
-        else:
-            self.hf("hexgrad/Kokoro-82M", "--to-cache")
-
-        # EchoMimic accelerated weights. Optional experiment; not used by make_video.
-        if self.skip_echomimic:
-            print("skipping EchoMimic weights", flush=True)
-        else:
-            pw = em / "pretrained_weights"
-            if (
-                have_file(pw / "denoising_unet_acc.pth", 20000000)
-                and have_file(pw / "reference_unet.pth", 20000000)
-                and have_file(pw / "face_locator.pth", 100000)
-                and have_file(pw / "motion_module_acc.pth", 20000000)
-                and have_file(pw / "audio_processor" / "whisper_tiny.pt", 1000000)
-                and have_file(pw / "sd-vae-ft-mse" / "config.json", 100)
-                and have_file(pw / "sd-image-variations-diffusers" / "model_index.json", 100)
-            ):
-                print("ok EchoMimic pretrained_weights", flush=True)
-            else:
-                self.hf("BadToBest/EchoMimic", str(pw),
-                        "denoising_unet_acc.pth", "reference_unet.pth", "face_locator.pth",
-                        "motion_module_acc.pth", "audio_processor/whisper_tiny.pt",
-                        "sd-vae-ft-mse/*", "sd-image-variations-diffusers/*")
-
-        print("weights step done", flush=True)
 
 
-def download(dry_run: bool, skip_echomimic: bool) -> None:
+def download(dry_run: bool, skip_echomimic: bool, skip_legacy: bool = False, skip_longcat: bool = False) -> None:
     """Entry point for setup_pod.py. Raises DownloadError on failure."""
     if not os.environ.get("HF_HOME"):
         avatar_env.load()
     data = Path(os.environ.get("AVATAR_DATA") or ROOT)
-    Downloader(data, dry_run, skip_echomimic).run()
+    Downloader(data, dry_run, skip_echomimic, skip_legacy, skip_longcat).run()
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="download_weights.py",
-        usage="python3 runpod/download_weights.py [--dry-run] [--skip-echomimic]",
+        usage="python3 runpod/download_weights.py [--dry-run] [--skip-echomimic] [--skip-legacy] [--skip-longcat]",
     )
     parser.add_argument("--dry-run", action="store_true", default=os.environ.get("DRY_RUN", "0") == "1")
     parser.add_argument("--skip-echomimic", action="store_true",
                         default=os.environ.get("SKIP_ECHOMIMIC", "0") == "1")
+    parser.add_argument("--skip-legacy", action="store_true", default=os.environ.get("SKIP_LEGACY", "0") == "1")
+    parser.add_argument("--skip-longcat", action="store_true", default=os.environ.get("SKIP_LONGCAT", "0") == "1")
     args = parser.parse_args(argv)
     try:
-        download(args.dry_run, args.skip_echomimic)
+        download(args.dry_run, args.skip_echomimic, args.skip_legacy, args.skip_longcat)
     except DownloadError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

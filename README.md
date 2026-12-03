@@ -1,6 +1,8 @@
 # RunPod avatar studio
 
-Paul's talking-head pipeline, set up to run on a rented RunPod GPU. A transcript goes in. Sam comes out: Kokoro voice `persona_c`, MuseTalk lip sync, liveliness 1.3, 512 px, transparent background.
+Paul's talking-head pipeline, set up to run on a rented RunPod GPU. A transcript goes in. Sam comes out: Qwen3-TTS (1.7B) speaking in a clone of the Kokoro voice `persona_c`, animated by LongCat-Video-Avatar 1.6 at 720p, 512 px output, transparent background. This needs an 80 GB GPU (A100 80GB or H100).
+
+The older pipeline (Kokoro voice, SadTalker + LivePortrait motion, MuseTalk lip sync) still works on cheap 16 GB+ cards: `pod_render.py --legacy` on RunPod, or `--motion musetalk --tts kokoro` for `make_video.sh`.
 
 One render writes three files:
 
@@ -37,8 +39,8 @@ It tries every NVIDIA GPU up to $1/hr (any model, Community and Secure, cheapest
 
 One process does everything:
 
-1. Reads RunPod's live GPU catalog and tries the cheapest card with stock from an allowlist of 16 GB+ Ampere/Ada GPUs (Community or Secure Cloud, at most `--max-price`, default $0.60/hr). `--gpu NAME` (repeatable) and `--cloud` override this.
-2. Creates the pod, copies `runpod/pod_job.py` onto it, and starts it. The job clones `main`, runs `setup.sh --skip-echomimic`, and renders the transcript (default `transcripts/sample.txt`). The launcher talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
+1. Reads RunPod's live GPU catalog and tries the cheapest card with stock from an allowlist of 80 GB A100/H100/H200 GPUs (Community or Secure Cloud, at most `--max-price`, default $3.50/hr; about $2.10/hr for an A100 80GB in December 2026). With `--legacy` the allowlist is 16 GB+ Ampere/Ada cards and the default limit is $0.60/hr. `--gpu NAME` (repeatable) and `--cloud` override this.
+2. Creates the pod with a 200 GB volume (100 GB with `--legacy`), copies `runpod/pod_job.py` onto it, and starts it. The job clones `main` (or `--branch`), runs `setup.sh --skip-echomimic --skip-legacy` (about 110 GB of downloads; `--legacy` runs `--skip-echomimic --skip-longcat`), and renders the transcript (default `transcripts/sample.txt`). The launcher talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
 3. Uploads the video, the job's `work/` folder and every log to `s3://…/runs/<timestamp>/`, prints the listing and a 7-day link to the video. `--download` also copies the video to `test-output/<timestamp>/`.
 4. Terminates the pod and confirms with the API that it is gone.
 
@@ -47,7 +49,7 @@ The pod never gets your AWS keys. The script mints a federation token that can o
 The pod is always torn down:
 
 - When the script ends for any reason (success, failure, Ctrl-C, `kill`, closed terminal) it terminates the pod and checks the API until it is gone. If it cannot confirm that, it prints a loud warning. A Ctrl-C while the pod is being deleted is ignored once; a second one gives up on the delete and leaves it to the watchdog. If it is stopped while a create call is still in flight, it looks the pod up by name and deletes it.
-- The pod also runs its own watchdog that deletes it after `--max-minutes` (default 150), even if the Mac sleeps or the script is killed outright with `kill -9`.
+- The pod also runs its own watchdog that deletes it after `--max-minutes` (default 180; 150 with `--legacy`), even if the Mac sleeps or the script is killed outright with `kill -9`.
 - `python3 runpod/pod_render.py --cleanup` terminates every pod named `avatar-job-*` or `avatar-test-*`.
 
 `--keep` leaves a successful pod up for poking around (the watchdog still deletes it). See `--help`.
@@ -84,11 +86,13 @@ Paste this on the pod. It clones the repo onto the volume and installs everythin
 cd /workspace && git clone https://github.com/pborgen/RunPod.git && cd RunPod && bash runpod/setup.sh
 ```
 
-Skip the optional EchoMimic weights (about 12 GB, not used by the default render) with:
+Skip the optional EchoMimic weights (about 12 GB, not used by any render) and the old SadTalker/LivePortrait/MuseTalk stack with:
 
 ```bash
-bash runpod/setup.sh --skip-echomimic
+bash runpod/setup.sh --skip-echomimic --skip-legacy
 ```
+
+Use `--skip-longcat` instead of `--skip-legacy` for the old pipeline only (no LongCat-Video-Avatar or Qwen3-TTS, about 110 GB less).
 
 Stopping a pod wipes the container disk and keeps `/workspace`. `ffmpeg`, Python, the virtualenvs, and the weights are installed under the repo on that volume, so the next start does not need a full setup. If a brand-new container is missing a system library, run `bash runpod/setup.sh` again. It will not re-download weights that are already there.
 
@@ -101,7 +105,7 @@ cd /workspace/RunPod
 ./make_video.sh transcripts/sample.txt output/sam.mp4
 ```
 
-That is Sam, voice C, MuseTalk, liveliness 1.3, 512 px, transparent. Your own script:
+That is Sam: Qwen3-TTS cloning voice C, LongCat-Video-Avatar 1.6 at 720p, 512 px, transparent. Your own script:
 
 ```bash
 ./make_video.sh /workspace/RunPod/work/inbox/script.txt output/script.mp4
@@ -110,15 +114,23 @@ That is Sam, voice C, MuseTalk, liveliness 1.3, 512 px, transparent. Your own sc
 Other faces and voices:
 
 ```bash
-./make_video.sh transcripts/sample.txt output/priya.mp4 \
-  --face persona/faces3/priya.png --voice persona_b --motion natural --liveliness 1.5
+./make_video.sh transcripts/sample.txt output/priya.mp4 --face persona/faces3/priya.png --voice persona_b
+./make_video.sh transcripts/sample.txt output/me.mp4 --voice-ref me.wav --voice-ref-text "Exact words in me.wav."
+./make_video.sh transcripts/sample.txt output/old.mp4 --motion musetalk --tts kokoro   # the old pipeline
 ```
+
+LongCat renders in segments: 3.7 s for the first and 3.2 s for each one after it, so long scripts take proportionally longer. The encode step scales LongCat's output to `--output-size` pixels high and keeps its aspect ratio.
 
 | Flag | Default | Values |
 | --- | --- | --- |
 | `--face` | `persona/face.png` (Sam) | any still |
-| `--voice` | `persona_c` | Kokoro id, `persona_a` / `persona_b` / `persona_c`, a blend like `am_puck:0.6,am_liam:0.4`, or a `.pt` path |
-| `--motion` | `musetalk` | `musetalk`, `natural` (no MuseTalk), `still` |
+| `--tts` | `qwen3` | `qwen3` (Qwen3-TTS 1.7B voice clone) or `kokoro` |
+| `--voice` | `persona_c` | Kokoro id, `persona_a` / `persona_b` / `persona_c`, a blend like `am_puck:0.6,am_liam:0.4`, or a `.pt` path. With `qwen3`, the voice it clones |
+| `--voice-ref` | none | `qwen3`: clone this WAV (5–15 s, clean speech) instead of a Kokoro voice |
+| `--voice-ref-text` | none | exact words spoken in `--voice-ref` |
+| `--motion` | `longcat` | `longcat` (LongCat-Video-Avatar 1.6), or the old `musetalk`, `natural` (no MuseTalk), `still` |
+| `--resolution` | `720p` | `longcat`: `720p` or `480p` |
+| `--prompt` | a head-and-shoulders description | `longcat`: the scene text it is conditioned on |
 | `--liveliness` | `1.3` | LivePortrait expression multiplier |
 | `--mouth-margin` | `10` | MuseTalk jaw room |
 | `--output-size` | `512` | final height in pixels |
@@ -127,7 +139,7 @@ Other faces and voices:
 | `--size` | `256` | SadTalker size, `256` or `512` |
 | `--pose-style` | `0` | `0`–`45` |
 | `--expression-scale` | `1.0` | SadTalker expression |
-| `--speed` | `1.0` | speech rate |
+| `--speed` | `1.0` | Kokoro speech rate (also the cloned reference's) |
 | `--matte-model` | `resnet50` | `resnet50` or `mobilenetv3` |
 | `--no-enhance` | off | still mode: skip GFPGAN |
 | `--keep-temp` | off | keep the work folder |
@@ -183,14 +195,17 @@ Pinned commits:
 
 | Folder | Repo | Commit |
 | --- | --- | --- |
+| `LongCat-Video` | meituan-longcat/LongCat-Video | `58eb336edc5c8c63389838727e40b8c18434e54e` |
 | `SadTalker` | OpenTalker/SadTalker | `cd4c0465ae0b54a6f85af57f5c65fec9fe23e7f8` |
 | `LivePortrait` | KwaiVGI/LivePortrait | `9b294b3d0536135442ea73cb01e6cb3ca7029dd3` |
 | `MuseTalk` | TMElyralab/MuseTalk | `c7513c27150a86d8c11222a5058940269fd06196` |
 | `EchoMimic` | antgroup/echomimic | `c32b3a557003f84ead1483a2d2386035685d984d` |
 
-Separate virtualenvs, because the stacks pin different PyTorch builds: `tts-venv` (Kokoro, Python 3.12), `sadtalker-venv`, `lp-venv` (LivePortrait and background matting), `imggen-venv` (RealVisXL), `musetalk-venv` (torch 2.0.1 + mmcv), `echomimic-venv`. Weights go under those checkouts and `models/`, on the volume. Nothing in that list is committed.
+Separate virtualenvs, because the stacks pin different PyTorch builds: `longcat-venv` (torch 2.6 + CUDA 12.4, flash-attn 2.7.4), `qwen3tts-venv` (qwen-tts 0.1.1), `tts-venv` (Kokoro, Python 3.12), `sadtalker-venv`, `lp-venv` (LivePortrait and background matting), `imggen-venv` (RealVisXL), `musetalk-venv` (torch 2.0.1 + mmcv), `echomimic-venv`. Weights go under those checkouts and `models/`, on the volume. Nothing in that list is committed.
 
-EchoMimic is downloaded and its venv is built. `make_video.sh` does not call it.
+Weights for the default render: `meituan-longcat/LongCat-Video-Avatar-1.6` without its INT8 copy, the text encoder, tokenizer and VAE from `meituan-longcat/LongCat-Video` (its 54 GB DiT is skipped), and `Qwen/Qwen3-TTS-12Hz-1.7B-Base`. All MIT or Apache 2.0.
+
+EchoMimic is downloaded and its venv is built only without `--skip-echomimic`. `make_video.sh` does not call it.
 
 Kokoro TTS uses torch 2.11 + CUDA 12.8 when the pod driver is 570 or newer. On an older driver, setup drops to torch 2.6 + CUDA 12.4, or torch 2.5 + CUDA 12.1, and says so.
 

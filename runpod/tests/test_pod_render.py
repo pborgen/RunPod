@@ -66,7 +66,31 @@ class PodRenderTest(unittest.TestCase):
     # -------------------------------------------------------------- plans
 
     def test_dry_run_plan(self) -> None:
+        # Default: LongCat-Video-Avatar + Qwen3-TTS on an 80 GB card.
         rc, out = self.run_render("--s3", "s3://avatar-renders-299427288298", "--dry-run")
+        self.assertEqual(rc, 0, out)
+        lines = out.splitlines()
+        start = lines.index("GPU candidates, tried in order (cloud | gpu | $/hr):")
+        self.assertEqual(lines[start + 1 : start + 4], [
+            "  COMMUNITY|NVIDIA H100 80GB HBM3|1.99",
+            "  SECURE|NVIDIA A100 80GB PCIe|2.09",
+            "  SECURE|NVIDIA H100 80GB HBM3|2.99",
+        ])
+        self.assertEqual(lines[start + 4], "")
+        self.assertNotIn("Blackwell", out)  # no torch 2.6 support
+        self.assertNotIn("H200", out)  # over --max-price 3.50
+        self.assertNotIn("A5000", out)  # too small
+        body = json.loads(out[out.index("{", out.index("Pod request")) : out.index("\n}\n") + 2])
+        self.assertEqual(body["gpu"]["id"], "NVIDIA H100 80GB HBM3")
+        self.assertEqual(body["mounts"], {"persistent": {"size": 200, "path": "/workspace"}})
+        self.assertIn("sleep 10800;", body["entrypoint"][2])
+        config = json.loads(out[out.index("{", out.index("Job that runs")) :])
+        self.assertEqual(config["setup_args"], ["--skip-echomimic", "--skip-legacy"])
+        self.assertEqual(config["render_args"], [])
+
+    def test_legacy_dry_run_plan(self) -> None:
+        rc, out = self.run_render("--s3", "s3://avatar-renders-299427288298", "--dry-run", "--legacy",
+                                  "--", "--voice", "persona_b")
         self.assertEqual(rc, 0, out)
         lines = out.splitlines()
         start = lines.index("GPU candidates, tried in order (cloud | gpu | $/hr):")
@@ -86,6 +110,9 @@ class PodRenderTest(unittest.TestCase):
         self.assertEqual(body["mounts"], {"persistent": {"size": 100, "path": "/workspace"}})
         cmd = body["entrypoint"][2]
         self.assertIn("sleep 9000;", cmd)
+        config = json.loads(out[out.index("{", out.index("Job that runs")) :])
+        self.assertEqual(config["setup_args"], ["--skip-echomimic", "--skip-longcat"])
+        self.assertEqual(config["render_args"], ["--motion", "musetalk", "--tts", "kokoro", "--voice", "persona_b"])
         self.assertIn(f"for u in {self.fake.url}/pods/${{RUNPOD_POD_ID}} https://rest.runpod.io/v1/pods/", cmd)
         self.assertTrue(cmd.endswith("if [ -x /start.sh ]; then exec /start.sh; else exec sleep infinity; fi"))
         self.assertIn("s3://avatar-renders-299427288298/runs/", out)
@@ -212,7 +239,7 @@ class PodRenderTest(unittest.TestCase):
         config = json.loads(files["/workspace/job/config.json"])
         self.assertEqual(config["transcript_name"], "my script.txt")
         self.assertEqual(config["render_args"], ["--voice", "persona_b"])
-        self.assertEqual(config["setup_args"], ["--skip-echomimic"])
+        self.assertEqual(config["setup_args"], ["--skip-echomimic", "--skip-legacy"])
         self.assertEqual(config["branch"], "main")
         aws_env = files["/workspace/job/aws.env"].decode()
         self.assertIn("AWS_ACCESS_KEY_ID=ASIAFAKE\n", aws_env)
@@ -222,7 +249,7 @@ class PodRenderTest(unittest.TestCase):
 
         calls = read_aws_log(self.aws_log)
         fed = next(c for c in calls if c[:2] == ["sts", "get-federation-token"])
-        self.assertEqual(fed[fed.index("--duration-seconds") + 1], str((150 + 30) * 60))
+        self.assertEqual(fed[fed.index("--duration-seconds") + 1], str((180 + 30) * 60))
         policy = json.loads(fed[fed.index("--policy") + 1])
         resource = policy["Statement"][0]["Resource"]
         self.assertRegex(resource, r"^arn:aws:s3:::avatar-renders-299427288298/runs/\d{8}-\d{6}/\*$")
