@@ -40,9 +40,11 @@ It tries every NVIDIA GPU up to $1/hr (any model, Community and Secure, cheapest
 One process does everything:
 
 1. Reads RunPod's live GPU catalog and tries the cheapest card with stock from an allowlist of 80 GB A100/H100/H200 GPUs (Community or Secure Cloud, at most `--max-price`, default $3.50/hr; about $2.10/hr for an A100 80GB in December 2026). With `--legacy` the allowlist is 16 GB+ Ampere/Ada cards and the default limit is $0.60/hr. `--gpu NAME` (repeatable) and `--cloud` override this.
-2. Creates the pod with a 200 GB volume (100 GB with `--legacy`), copies `runpod/pod_job.py` onto it, and starts it. The job clones `main` (or `--branch`), runs `setup.sh --skip-echomimic --skip-legacy` (about 110 GB of downloads; `--legacy` runs `--skip-echomimic --skip-longcat`), and renders the transcript (default `transcripts/sample.txt`). The launcher talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
+2. Creates the pod with your global volume at `/workspace` if `RUNPOD_VOLUME_ID` (or `--volume`) is set, otherwise a fresh 200 GB volume (100 GB with `--legacy`), copies `runpod/pod_job.py` onto it, and starts it. The job clones `main` (or `--branch`), runs `setup.sh --skip-echomimic --skip-legacy` (about 70 GB of weights plus ~20 GB of venvs; `--legacy` runs `--skip-echomimic --skip-longcat`), and renders the transcript (default `transcripts/sample.txt`). The launcher talks to the pod through RunPod's exec API, so no SSH key or public IP is needed.
 3. Uploads the video, the job's `work/` folder and every log to `s3://…/runs/<timestamp>/`, prints the listing and a 7-day link to the video. `--download` also copies the video to `test-output/<timestamp>/`.
 4. Terminates the pod and confirms with the API that it is gone.
+
+**Persistent setup with a global volume.** Setup takes about an hour on a fresh volume, roughly half the cost of a render. Create a global volume in the RunPod console (Storage) and put its id in `.env` as `RUNPOD_VOLUME_ID`. Every render pod then mounts it at `/workspace`, in any data center. The first run installs everything onto it (about 90 GB: ~68 GB of weights, ~20 GB of venvs). Later runs update the checkout to the branch's latest commit, and setup only installs what is missing. After a successful upload the job deletes that run's video and `work/` folder from the volume, so it does not fill up. Only one pod may use the volume at a time: the launcher refuses to start while another `avatar-*` pod is up. `--volume ID` picks another volume, and `--no-volume` falls back to a fresh pod volume.
 
 The pod never gets your AWS keys. The script mints a federation token that can only write under that run's S3 prefix and expires 30 minutes after the pod's own deadline.
 
@@ -92,7 +94,7 @@ Skip the optional EchoMimic weights (about 12 GB, not used by any render) and th
 bash runpod/setup.sh --skip-echomimic --skip-legacy
 ```
 
-Use `--skip-longcat` instead of `--skip-legacy` for the old pipeline only (no LongCat-Video-Avatar or Qwen3-TTS, about 110 GB less).
+Use `--skip-longcat` instead of `--skip-legacy` for the old pipeline only (no LongCat-Video-Avatar or Qwen3-TTS, about 70 GB less).
 
 Stopping a pod wipes the container disk and keeps `/workspace`. `ffmpeg`, Python, the virtualenvs, and the weights are installed under the repo on that volume, so the next start does not need a full setup. If a brand-new container is missing a system library, run `bash runpod/setup.sh` again. It will not re-download weights that are already there.
 

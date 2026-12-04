@@ -560,7 +560,7 @@ clones, virtualenvs, and weight files are skipped.
 --skip-echomimic   skip the optional EchoMimic venv and its weights
 --skip-legacy      skip SadTalker, LivePortrait, MuseTalk and RealVisXL
                    (the old pipeline; the default render does not use them)
---skip-longcat     skip LongCat-Video-Avatar and Qwen3-TTS (about 110 GB;
+--skip-longcat     skip LongCat-Video-Avatar and Qwen3-TTS (about 70 GB;
                    for --motion musetalk/natural/still with --tts kokoro)
 """
 

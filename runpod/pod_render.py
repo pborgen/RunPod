@@ -110,12 +110,19 @@ Options:
   --cloud TYPE           COMMUNITY, SECURE or ANY (default ANY, by price)
   --max-price USD        skip GPUs above this hourly price (default 3.50; 0.60 with --legacy)
   --max-minutes N        hard limit; the pod deletes itself after this
-                         (default 180, 150 with --legacy; setup downloads ~110 GB)
+                         (default 180, 150 with --legacy; setup downloads ~70 GB)
   --branch NAME          branch of this repo to clone on the pod (default main)
   --out-dir DIR          local folder for the launcher log
                          (default: ./test-output/<timestamp>)
   --download             also copy the rendered video from S3 to --out-dir
-  --volume-gb N          pod volume at /workspace (default 200; 100 with --legacy)
+  --volume ID            RunPod global volume to mount at /workspace instead of a
+                         fresh pod volume, so setup (venvs, ~70 GB of weights)
+                         survives between runs; only the first run pays for it
+                         (default: RUNPOD_VOLUME_ID from the environment or .env).
+                         One pod at a time per volume.
+  --no-volume            ignore RUNPOD_VOLUME_ID: fresh pod volume, full setup
+  --volume-gb N          size of the fresh pod volume when no --volume is used
+                         (default 200; 100 with --legacy)
   --image NAME           container image (default: a RunPod PyTorch image)
   --with-echomimic       also install EchoMimic (about 12 GB more)
   --legacy               the older pipeline: Kokoro voice, SadTalker + LivePortrait
@@ -186,6 +193,7 @@ class Options:
         self.out_dir = ""
         self.download = False
         self.volume_gb = "200"
+        self.volume_id = os.environ.get("RUNPOD_VOLUME_ID", "")
         self.image = DEFAULT_IMAGE
         self.setup_args = ["--skip-echomimic", "--skip-legacy"]
         self.render_args: list[str] = []
@@ -201,7 +209,7 @@ def parse_args(argv: list[str]) -> Options:
     value_flags = {
         "--s3": "s3", "--cloud": "cloud", "--max-price": "max_price", "--max-minutes": "max_minutes",
         "--transcript": "transcript", "--branch": "branch", "--out-dir": "out_dir",
-        "--volume-gb": "volume_gb", "--image": "image",
+        "--volume-gb": "volume_gb", "--image": "image", "--volume": "volume_id",
     }
     given: set[str] = set()
     i = 0
@@ -225,6 +233,9 @@ def parse_args(argv: list[str]) -> Options:
             o.setup_args = [a for a in o.setup_args if a != "--skip-echomimic"]
         elif arg == "--legacy":
             o.legacy = True
+        elif arg == "--no-volume":
+            o.volume_id = ""
+            given.add(arg)
         elif arg == "--keep":
             o.keep = True
         elif arg == "--cleanup":
@@ -268,6 +279,10 @@ def parse_args(argv: list[str]) -> Options:
         raise Die("--max-price must be a number")
     if not re.fullmatch(r"[0-9]+", o.volume_gb):
         raise Die("--volume-gb must be a whole number")
+    if "--no-volume" in given and "--volume" in given:
+        raise Die("--volume and --no-volume contradict each other")
+    if o.volume_id and not re.fullmatch(r"[A-Za-z0-9_-]+", o.volume_id):
+        raise Die("--volume must be a RunPod global volume id")
     return o
 
 
@@ -555,7 +570,8 @@ def create_body(o: Options, pod_name: str, cloud: str, gpu: str) -> dict:
         "cloud": cloud,
         "gpu": {"id": gpu, "count": 1, "minCudaVersion": MIN_CUDA},
         "disk": CONTAINER_GB,
-        "mounts": {"persistent": {"size": int(o.volume_gb), "path": "/workspace"}},
+        "mounts": ({"global": [{"volumeId": o.volume_id, "path": "/workspace"}]} if o.volume_id
+                   else {"persistent": {"size": int(o.volume_gb), "path": "/workspace"}}),
         "entrypoint": ["bash", "-c", watchdog_cmd(int(o.max_minutes))],
     }
 
@@ -933,6 +949,24 @@ class Launcher:
                 log(f"downloaded to {self.out_dir}")
         print(f"OUTPUT={self.run_uri}/{self.out_file}")
 
+    def check_volume(self) -> None:
+        """The volume must exist, and no other job may be using it: two
+        setups or renders in one /workspace would trample each other."""
+        r = self.api("GET", f"/global-volumes/{self.o.volume_id}")
+        if r.status == 404:
+            raise Die(f"global volume {self.o.volume_id} not found (RunPod console > Storage), "
+                      "or run with --no-volume")
+        if not r.ok:
+            raise Die(f"could not read global volume {self.o.volume_id} (HTTP {r.status_text}) {r.detail()}")
+        busy = self.pods.list_ours()
+        if busy:
+            raise Die(f"another avatar pod is still up ({', '.join(busy)}) and may be using volume "
+                      f"{self.o.volume_id}. Wait for it, run ./runpod/pod_render.sh --cleanup, "
+                      "or use --no-volume.")
+        name = (r.json() or {}).get("name") or ""
+        log(f"using global volume {self.o.volume_id}{f' ({name})' if name else ''} at /workspace; "
+            "setup only installs what is missing")
+
     def run(self) -> int:
         candidates = gpu_candidates(self.api, self.o)
         if not candidates:
@@ -940,6 +974,8 @@ class Launcher:
                       "Retry later, raise --max-price, or name one with --gpu.")
         if self.o.dry_run:
             return self.dry_run(candidates)
+        if self.o.volume_id:
+            self.check_volume()
         print(f"{len(candidates)} GPU candidate(s), tried cheapest first: "
               + ", ".join(f"{g} {c} ${fmt_num(p)}" for c, g, p in candidates[:8])
               + (" ..." if len(candidates) > 8 else ""), flush=True)

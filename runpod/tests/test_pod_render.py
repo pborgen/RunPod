@@ -131,6 +131,8 @@ class PodRenderTest(unittest.TestCase):
             (["--max-price", "cheap"], "--max-price must be a number"),
             (["--bogus"], "unknown option --bogus"),
             (["--s3", "http://x"], "--s3 must look like s3://bucket"),
+            (["--volume", "v1", "--no-volume"], "--volume and --no-volume contradict each other"),
+            (["--volume", "a b"], "--volume must be a RunPod global volume id"),
             ([], "say where results go"),
         ):
             rc, out = self.run_render(*args)
@@ -197,6 +199,39 @@ class PodRenderTest(unittest.TestCase):
         self.assertIn('"size": 20', out)
 
     # ------------------------------------------------------------ cleanup
+
+    # ------------------------------------------------------ global volume
+
+    def test_volume_dry_run_mounts_global_volume(self) -> None:
+        rc, out = self.run_render("--s3", "s3://b-1", "--dry-run", RUNPOD_VOLUME_ID="gvol1")
+        self.assertEqual(rc, 0, out)
+        body = json.loads(out[out.index("{", out.index("Pod request")) : out.index("\n}\n") + 2])
+        self.assertEqual(body["mounts"], {"global": [{"volumeId": "gvol1", "path": "/workspace"}]})
+        rc, out = self.run_render("--s3", "s3://b-1", "--dry-run", "--no-volume", RUNPOD_VOLUME_ID="gvol1")
+        self.assertEqual(rc, 0, out)
+        body = json.loads(out[out.index("{", out.index("Pod request")) : out.index("\n}\n") + 2])
+        self.assertEqual(body["mounts"], {"persistent": {"size": 200, "path": "/workspace"}})
+
+    def test_volume_run_mounts_it_and_deletes_pod(self) -> None:
+        rc, out = self.run_render("--s3", "s3://avatar-renders-299427288298", "--volume", "gvol1")
+        self.assertEqual(rc, 0, out)
+        self.assert_pod_deleted(out)
+        self.assertIn("using global volume gvol1 (avatar-setup) at /workspace", out)
+        pod = next(iter(self.fake.pods.values()))
+        self.assertEqual(pod["request"]["mounts"], {"global": [{"volumeId": "gvol1", "path": "/workspace"}]})
+
+    def test_missing_volume_creates_nothing(self) -> None:
+        rc, out = self.run_render("--s3", "s3://b-1", "--volume", "nope")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("error: global volume nope not found", out)
+        self.assertEqual(self.fake.pods, {})
+
+    def test_busy_volume_creates_nothing(self) -> None:
+        self.fake.extra_pods = [{"id": "x", "name": "avatar-job-20261201-000000", "status": "RUNNING"}]
+        rc, out = self.run_render("--s3", "s3://b-1", "--volume", "gvol1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("another avatar pod is still up (x)", out)
+        self.assertEqual(self.fake.pods, {})
 
     def test_cleanup_terminates_only_our_pods_across_pages(self) -> None:
         self.fake.page_size = 2

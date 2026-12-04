@@ -62,6 +62,7 @@ class FakeRunPod:
         self.create_delay = 0.0
         self.on_stream = None  # callable run on the first log poll
         self.extra_pods: list[dict] = []
+        self.global_volumes = {"gvol1": {"id": "gvol1", "name": "avatar-setup"}}
         self.page_size = 500
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -106,6 +107,10 @@ class FakeRunPod:
                 if m.group(1) in self.pods:
                     self.pods[m.group(1)]["status"] = "TERMINATED"
             return 204, None
+        m = re.fullmatch(r"/global-volumes/([^/]+)", path)
+        if m and method == "GET":
+            vol = self.global_volumes.get(m.group(1))
+            return (200, vol) if vol else (404, {"detail": "not found"})
         if method == "DELETE" and path.startswith("/queued-pods/"):
             return 204, None
         return 404, {"detail": f"no route {method} {path}"}

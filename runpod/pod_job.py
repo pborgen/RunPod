@@ -98,6 +98,7 @@ class Job:
 
     def upload(self) -> bool:
         ok = True
+        self.uploaded: list[str] = []
         step(f"upload to {self.run_uri}")
         if not os.access(self.aws, os.X_OK):
             say("no aws cli, nothing uploaded")
@@ -108,6 +109,7 @@ class Job:
                 continue
             name = os.path.basename(f)
             ok = call(cp + [f, f"{self.run_uri}/{name}"]) == 0 and ok
+            self.uploaded.append(f)
             say(f"uploaded {name} ({human(os.path.getsize(f))})")
         # The job folder make_video created during this run: intermediates and log.txt.
         work = os.path.join(self.remote_dir, "work")
@@ -118,6 +120,7 @@ class Job:
                 if name == "inbox" or not os.path.isdir(d) or os.path.islink(d) or os.path.getmtime(d) <= since:
                     continue
                 ok = call(cp + ["--recursive", d, f"{self.run_uri}/work/{name}/"]) == 0 and ok
+                self.uploaded.append(d)
                 say(f"uploaded work/{name} ({human(tree_size(d))})")
         if os.path.isfile(self.path("setup.log")):
             ok = call(cp + [self.path("setup.log"), f"{self.run_uri}/logs/setup.log"]) == 0 and ok
@@ -125,9 +128,21 @@ class Job:
         ok = call(cp + [self.path("run.log"), f"{self.run_uri}/logs/pod-run.log"]) == 0 and ok
         return ok
 
+    def tidy(self) -> None:
+        """Once everything is in S3, drop this run's video and work folder so
+        they do not pile up on a reused volume."""
+        for path in getattr(self, "uploaded", []):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            elif os.path.isfile(path):
+                os.remove(path)
+        say(f"removed {len(getattr(self, 'uploaded', []))} uploaded item(s) from {self.remote_dir}")
+
     def finish(self, code: int) -> None:
         try:
-            if not self.upload() and code == 0:
+            if self.upload():
+                self.tidy()
+            elif code == 0:
                 code = 40
         except Exception:
             traceback.print_exc()
@@ -167,6 +182,13 @@ class Job:
         step(f"clone {cfg['branch']}")
         if not os.path.isdir(os.path.join(self.remote_dir, ".git")):
             if call(["git", "clone", "--branch", cfg["branch"], cfg["repo_url"], self.remote_dir]) != 0:
+                self.finish(10)
+        else:
+            # A reused volume: move the old checkout to the branch's latest
+            # commit. Untracked files (venvs, weights, .tools) stay.
+            git = ["git", "-C", self.remote_dir]
+            if call(git + ["fetch", "--depth", "1", cfg["repo_url"], cfg["branch"]]) != 0 or \
+                    call(git + ["checkout", "--force", "-B", cfg["branch"], "FETCH_HEAD"]) != 0:
                 self.finish(10)
         try:
             os.chdir(self.remote_dir)

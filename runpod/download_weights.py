@@ -155,13 +155,17 @@ class Downloader:
             any_file_over(avatar / "base_model", 100 * MIB)
             and any_file_over(avatar / "loraA", MIB)
             and any_file_over(avatar / "loraB", MIB)
-            and any_file_over(avatar / "whisper-large-v3", 100 * MIB)
+            and (avatar / "whisper-large-v3" / "model.safetensors").is_file()
             and any_file_over(avatar / "vocal_separator", MIB)
         ):
             print("ok LongCat-Video-Avatar-1.6", flush=True)
         else:
             # Full-precision DiT only: skip the INT8 copy and the demo assets.
-            self.hf(LONGCAT_AVATAR_REPO, str(avatar), "--ignore", "base_model_int8/*", "--ignore", "assets/*")
+            # WhisperModel.from_pretrained reads model.safetensors only, so the
+            # flax, fp32 and .bin copies of Whisper (about 22 GB) are skipped too.
+            self.hf(LONGCAT_AVATAR_REPO, str(avatar), "--ignore", "base_model_int8/*", "--ignore", "assets/*",
+                    "--ignore", "whisper-large-v3/flax_model.msgpack", "--ignore", "whisper-large-v3/*fp32*",
+                    "--ignore", "whisper-large-v3/pytorch_model*.bin")
         if (
             any_file_over(base / "text_encoder", 100 * MIB)
             and any_file_over(base / "vae", 100 * MIB)
