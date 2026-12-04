@@ -153,7 +153,7 @@ class OtherDryRunsTest(unittest.TestCase):
             "DRY-RUN clone https://github.com/meituan-longcat/LongCat-Video.git",
             "skipping SadTalker, LivePortrait and MuseTalk clones",
             "DRY-RUN venv longcat-venv python 3.10 torch==2.6.0+cu124 flash-attn==2.7.4.post1",
-            "DRY-RUN venv qwen3tts-venv python 3.12",
+            "DRY-RUN venv qwen3tts-venv python 3.12 torch==2.11.0+cu128 torchaudio==2.11.0+cu128",
             "DRY-RUN venv lp-venv python 3.10",
             "DRY-RUN hf meituan-longcat/LongCat-Video-Avatar-1.6",
             "--ignore 'base_model_int8/*'",

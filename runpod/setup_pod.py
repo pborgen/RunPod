@@ -420,8 +420,12 @@ class Setup:
 
     def install_qwen3_tts(self) -> None:
         idx, ver = self.tts_index, self.tts_torch
-        self.install_venv("qwen3tts-venv", f"qwen3tts {idx} {ver}", "3.12", idx, [f"torch=={ver}"],
-                          f"torch=={ver}+{idx} qwen-tts")
+        # torchaudio must come from the same CUDA index as torch: left to
+        # qwen-tts's dependencies, uv takes PyPI's newest torchaudio, whose
+        # default build is for CUDA 13 (libcudart.so.13) and fails to load.
+        self.install_venv("qwen3tts-venv", f"qwen3tts {idx} {ver} ta", "3.12", idx,
+                          [f"torch=={ver}", f"torchaudio=={ver}"],
+                          f"torch=={ver}+{idx} torchaudio=={ver}+{idx} qwen-tts")
 
     def install_echomimic(self) -> None:
         if self.skip_echomimic:
@@ -430,15 +434,12 @@ class Setup:
         self.install_venv("echomimic-venv", "echomimic cu118", "3.10", "cu118",
                           ["torch==2.0.1", "torchvision==0.15.2", "torchaudio==2.0.2"], "torch==2.0.1+cu118")
 
-    def smoke(self, name: str, extra: str) -> None:
+    def smoke(self, name: str, extra: str) -> bool:
+        """Import check; False (after printing the traceback) if it fails."""
         py = self.venv_dir(name) / "bin" / "python"
         say(f"checking {name}")
         code = f"{extra}; import torch; print(torch.__version__, 'cuda', torch.cuda.is_available())"
-        if subprocess.call([str(py), "-c", code]) != 0:
-            raise SetupError(
-                f"{name} failed to import.\n"
-                "If the message mentions libGL, run: apt-get update && apt-get install -y libgl1 libglib2.0-0"
-            )
+        return subprocess.call([str(py), "-c", code]) == 0
 
     # -------------------------------------------------------------------- run
 
@@ -522,17 +523,22 @@ class Setup:
 
         say()
         say("import check")
-        self.smoke("tts-venv", "import kokoro, soundfile")
-        self.smoke("lp-venv", "import cv2")
+        # Run every check before failing, so one setup run reports them all.
+        checks = [("tts-venv", "import kokoro, soundfile"), ("lp-venv", "import cv2")]
         if not self.skip_longcat:
-            self.smoke("qwen3tts-venv", "import qwen_tts, soundfile")
-            self.smoke("longcat-venv", "import flash_attn, librosa, cv2, diffusers")
+            checks += [("qwen3tts-venv", "import qwen_tts, soundfile, torchaudio"),
+                       ("longcat-venv", "import flash_attn, librosa, cv2, diffusers, audio_separator")]
         if not self.skip_legacy:
-            self.smoke("sadtalker-venv", "import cv2")
-            self.smoke("imggen-venv", "import diffusers, PIL")
-            self.smoke("musetalk-venv", "import cv2, mmcv")
+            checks += [("sadtalker-venv", "import cv2"), ("imggen-venv", "import diffusers, PIL"),
+                       ("musetalk-venv", "import cv2, mmcv")]
         if not self.skip_echomimic:
-            self.smoke("echomimic-venv", "import cv2, diffusers")
+            checks.append(("echomimic-venv", "import cv2, diffusers"))
+        failed = [name for name, code in checks if not self.smoke(name, code)]
+        if failed:
+            raise SetupError(
+                f"{', '.join(failed)} failed to import (tracebacks above).\n"
+                "If a message mentions libGL, run: apt-get update && apt-get install -y libgl1 libglib2.0-0"
+            )
 
         say(f"""
 Setup finished.
